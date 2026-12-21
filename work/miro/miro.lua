@@ -1,0 +1,38 @@
+local M = {}
+local shortcuts = {
+  [";jc"]="请检查当前项目是否存在错误、遗漏和潜在风险。",
+  [";yh"]="请在保留现有功能的前提下进行优化。",
+  [";cs"]="请完成实际运行测试，并说明验证结果和剩余风险。",
+  webview2="WebView2", winui3="WinUI3", directx12="DirectX12"
+}
+local function refresh(env)
+  env.entries = {}
+  local f=io.open(rime_api.get_user_data_dir().."/miro_words.tsv","r")
+  if not f then return end
+  for line in f:lines() do
+    local text,code,rank=line:match("^([^\t]+)\t([a-z]+)\t(%d+)")
+    if code then
+      local list=env.entries[code] or {}
+      table.insert(list,{text,tonumber(rank)})
+      env.entries[code]=list
+    end
+  end
+  f:close()
+end
+function M.init(env) refresh(env) end
+function M.func(input,seg,env)
+  if seg.start~=0 then return end
+  if #input==1 then refresh(env) end
+  local function emit(text,rank)
+    local cand=Candidate("miro",seg.start,seg._end,text,"")
+    cand.quality=rank
+    yield(cand)
+  end
+  if shortcuts[input] then emit(shortcuts[input],100) end
+  local list=env.entries[input]
+  if list then
+    table.sort(list,function(x,y) return x[2]>y[2] end)
+    for _,entry in ipairs(list) do emit(entry[1],entry[2]) end
+  end
+end
+return M

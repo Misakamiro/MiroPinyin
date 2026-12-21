@@ -1,0 +1,30 @@
+---
+name: miro_performance
+version: "1.0"
+sort: by_weight
+...
+平均帧率	ping jun zhen lv	2500
+渲染延迟	xuan ran yan chi	2500
+帧生成	zhen sheng cheng	2500
+帧时间波动	zhen shi jian bo dong	2500
+帧生成倍数	zhen sheng cheng bei shu	2500
+帧率上限	zhen lv shang xian	2500
+帧率限制	zhen lv xian zhi	2500
+帧率锁定	zhen lv suo ding	2500
+帧率波动	zhen lv bo dong	2500
+着色器编译	zhuo se qi bian yi	2500
+着色器缓存	zhuo se qi huan cun	2500
+异步计算	yi bu ji suan	2500
+帧时间曲线	zhen shi jian qu xian	2500
+垂直同步	chui zhi tong bu	2500
+可变刷新率	ke bian shua xin lv	2500
+超分辨率	chao fen bian lv	2500
+光线追踪	guang xian zhui zong	2500
+路径追踪	lu jing zhui zong	2500
+游戏优化	you xi you hua	2500
+游戏性能	you xi xing neng	2500
+调度策略	diao du ce lve	2500
+低延迟模式	di yan chi mo shi	2500
+游戏监控	you xi jian kong	2500
+独占全屏	du zhan quan ping	2500
+无边框窗口	wu bian kuang chuang kou	2500

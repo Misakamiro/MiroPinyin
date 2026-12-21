@@ -1,0 +1,43 @@
+const $=s=>document.querySelector(s), invoke=window.__TAURI__?.core.invoke;
+const pages=['概览','输入习惯','词库管理','候选窗口','应用与游戏','个人短语','自动更新','备份与帮助'];
+const icons=[0xe80f,0xe765,0xe8f1,0xe7f4,0xe7fc,0xe734,0xe895,0xe897];
+const groups={general:'日常用语',anime:'二次元',game:'游戏',ai:'AI 与大模型',dev:'程序开发',hardware:'电脑硬件',performance:'游戏性能',windows:'Windows 系统',internet:'网络用语'};
+const defaults={Ice:true,Smart:true,Mixed:true,Skin:true,Games:true,Coding:true,Right:true,Emoji:false,Import:false,Count:7,Font:11,Gap:25,Radius:8,Theme:0,Days:7,Apps:'',Groups:Object.keys(groups)};
+let state={ready:location.hash!=='#new',current:'小狼毫 0.17.4',enhanced:true,options:defaults,words:'',backups:[],log:'',schedule:'每 7 天自动检查'},settings=structuredClone(defaults),page=0,dirty=false;
+let words='',native=null;
+const area=$('article'),dialog=$('dialog');
+function add(tag,text,parent=area){const node=document.createElement(tag);node.textContent=text??'';parent.append(node);return node}
+function btn(parent,title,fn,primary=false){const node=add('button',title,parent);node.onclick=fn;if(primary)node.className='primary';return node}
+function actions(){const node=add('div');node.className='buttons';return node}
+function mark(){dirty=true;$('#note').textContent=invoke?'有未应用的设置':'预览模式 · 设置仅在当前页面生效'}
+function row(title,desc){const node=add('label');node.className='row';const label=add('div','',node);add('b',title,label);if(desc)add('small',desc,label);return node}
+function toggle(key,title,desc,value=settings[key],change=val=>settings[key]=val){const el=add('input','',row(title,desc));el.type='checkbox';el.checked=value;el.onchange=()=>{change(el.checked);mark()}}
+function select(key,title,labels,values){const el=add('select','',row(title));labels.forEach((name,i)=>el.add(new Option(name,values[i])));el.value=settings[key];el.onchange=()=>{settings[key]=Number(el.value);mark();sample()}}
+function range(key,title,min,max){const node=row(`${title} · ${settings[key]}`);const el=add('input','',node);Object.assign(el,{type:'range',min,max,value:settings[key]});el.oninput=()=>{settings[key]=Number(el.value);node.querySelector('b').textContent=title+' · '+el.value;mark();sample()}}
+function sample(){const node=$('#candidate');if(!node)return;node.replaceChildren();node.className=['','light','dark'][settings.Theme];node.style.fontSize=settings.Font+'pt';node.style.borderRadius=settings.Radius+'px';['你好','拟好','你','尼','泥','逆','拟','妳','霓'].slice(0,settings.Count).forEach((text,i)=>add('span',`${i+1} ${text}`,node).style.marginRight=settings.Gap/2+'px')}
+function edit(value,rows,change){const el=add('textarea');el.value=value;el.rows=rows;el.oninput=()=>{change(el.value);mark()};el.onkeydown=e=>{if(e.key==='Tab'&&!e.shiftKey){e.preventDefault();el.setRangeText('\t',el.selectionStart,el.selectionEnd,'end');el.dispatchEvent(new Event('input'))}}}
+function draw(index){page=index;area.replaceChildren();area.scrollTop=0;document.querySelectorAll('nav button').forEach((button,i)=>button.classList.toggle('active',i===page));$('h1').textContent=page===0&&!state.ready?'安装 Miro 拼音':pages[page];$('#status').textContent=state.ready?'小狼毫已安装':'尚未安装小狼毫';$('#notice').hidden=!state.hint;$('#notice').textContent=state.hint||'';$('#apply').textContent=state.ready?'应用设置':'安装小狼毫';
+  if(page===0){
+    if(!state.ready){add('p','内置官方小狼毫 0.17.4。安装完成后，在 Windows 输入法列表中选择“小狼毫”。');btn(actions(),'重新检测',()=>load())}
+    else{add('p',state.current);add('h2','输入方案')}
+    toggle('Ice','雾凇拼音','简体中文，支持全拼和简拼。');toggle('Smart','智能模式','在本机根据拼音和近期用词调整候选。首次启用需下载约 366 MiB 的语言模型。');toggle('Mixed','中英文混输','支持 API、SDK 和中英文组合词。');add('h2','常用设置');toggle('Skin','微软风格候选窗','跟随系统切换浅色和深色外观。');toggle('Import','迁移微软拼音词汇','仅导入本机个人词汇，保留原文件。');toggle('Days','公共词库自动更新','空闲时检查更新，更新前自动备份。',settings.Days>0,val=>settings.Days=val?7:0);
+  }else if(page===1){toggle('Ice','雾凇拼音','关闭后保留现有拼音方案。');toggle('Smart','智能模式','关闭后使用轻量模式。');toggle('Mixed','中英文混输');toggle('Emoji','表情候选');toggle('Right','右 Shift 切换中英文','关闭后仍可使用左 Shift。');add('h2','语言模型');add('p','模型在本机运行。增强组件可在支持的输入框中临时参考刚输入的文字。')}
+  else if(page===2){add('p','基础词库已内置。导出内容仅包含选中的扩展词库和通用混输词汇。');const panel=actions();for(const [title,selection] of [['全选',Object.keys(groups)],['取消全选',[]]])btn(panel,title,()=>{settings.Groups=selection;mark();draw(page)});btn(panel,'导出词库',()=>run('export'));for(const [key,label] of Object.entries(groups))toggle(key,label,'',settings.Groups.includes(key),v=>settings.Groups=v?[...settings.Groups,key]:settings.Groups.filter(k=>k!==key))}
+  else if(page===3){add('div').id='candidate';sample();toggle('Skin','微软风格主题');select('Theme','外观',['跟随系统','浅色','深色'],[0,1,2]);range('Count','候选数量',5,9);range('Font','字号',9,20);range('Gap','词间距',14,46);range('Radius','圆角',0,16);toggle('Enhanced','增强候选窗','支持翻页、收藏、展开和游戏定位。切换需要管理员权限，请先切到其他输入法，完成后重启电脑。',native??state.enhanced,v=>native=v)}
+  else if(page===4){toggle('Games','游戏默认英文','CS2、无畏契约等游戏中手动切换中文。增强候选窗定位失败时显示在左下方。');toggle('Coding','开发与聊天预设','终端和编辑器默认英文，微信、QQ 等默认中文。');add('h2','应用语言');add('p','每行一项：code.exe=英、notepad.exe=中。使用“跟随”取消指定语言。');edit(settings.Apps,9,v=>settings.Apps=v)}
+  else if(page===5){add('p','每行填写短语、拼音和权重，用 Tab 分隔。收藏使用 10，置顶使用 100。');edit(words,13,v=>words=v);btn(actions(),'保存短语',()=>run('words'));add('h2','快捷输入');add('p','rq 日期　sj 时间　xq 星期　R12345 金额大写\n;jc 检查项目　;yh 优化需求　;cs 测试要求')}
+  else if(page===6){add('p',state.schedule);select('Days','检查周期',['关闭','每天','每 3 天','每周','每 14 天','每月'],[0,1,3,7,14,30]);add('p','仅更新公共中英文词表，个人短语、学习记录和语言模型保持不变。');const panel=actions();btn(panel,'检查并更新',()=>run('update'));btn(panel,'修复更新任务',()=>run('repair'));add('h2','最近记录');add('p',state.log||'暂无记录')}
+  else{add('p','备份包含设置、词库和收藏。自动备份最多保留五份。');const panel=actions();for(const [key,label] of [['backup','创建备份'],['reload','重新部署'],['folder','用户目录'],['reset','恢复初始配置']])btn(panel,label,()=>run(key));for(const name of state.backups)btn(row(name),'恢复',()=>run('restore',name));add('h2','Miro 拼音 1.4.0');add('p','Windows x64 · 小狼毫 0.17.4 · 雾凇拼音 · 万象语言模型\n安装后使用 Win + 空格切换到小狼毫，按 F4 选择雾凇拼音。')}
+}
+function message(title,text,confirm){dialog.querySelector('h2').textContent=title;dialog.querySelector('p').textContent=text;dialog.querySelector('progress').hidden=true;const panel=dialog.querySelector('.buttons');panel.replaceChildren();btn(panel,confirm?'取消':'关闭',()=>dialog.close());if(confirm)btn(panel,'继续',()=>{dialog.close();confirm()},true);dialog.showModal()}
+async function run(action,name=''){
+  if(!invoke){if(action==='install'){state.ready=true;draw(0)}else message('界面预览','仅展示设置流程，未更改系统。');return}
+  if(['install','reset','restore','apply'].includes(action))message('确认操作',({install:'启动内置的官方小狼毫安装程序。',reset:'恢复首次应用前的配置并移除自动更新任务。',restore:'恢复所选备份并重新部署。',apply:'应用前会自动备份。'+(native!==null?'切换增强候选窗需要管理员权限，请先切到其他输入法。':'')})[action],()=>execute(action,name));else await execute(action,name)
+}
+async function execute(action,name){
+  message('正在处理','请等待操作完成。');dialog.querySelector('.buttons').replaceChildren();dialog.querySelector('progress').hidden=false;dialog.oncancel=e=>e.preventDefault();
+  try{const response=await invoke('manage',{action,request:{settings,native,words,original:state.words,name}});dialog.close();await load(!['apply','reset','restore'].includes(action));message('操作完成',response.message)}catch(error){dialog.close();message('操作未完成',String(error))}finally{dialog.oncancel=null}
+}
+async function load(keep=false){if(invoke){const data=await invoke('manage',{action:'status',request:{}});if(keep&&words!==state.words)data.words=state.words;else words=data.words;state=data;if(!keep){settings=structuredClone(state.options);native=null;dirty=false}$('#note').textContent=dirty?'有未应用的设置':'设置已加载'}else{$('#note').textContent='界面预览 · 不写入系统';btn($('aside'),'切换安装状态',()=>{state.ready=!state.ready;draw(0)})}draw(page)}
+pages.forEach((text,i)=>{const item=btn($('nav'),text,()=>draw(i));const icon=document.createElement('i');icon.textContent=String.fromCodePoint(icons[i]);icon.ariaHidden='true';item.prepend(icon)});
+$('#apply').onclick=()=>run(state.ready?'apply':'install');load().catch(e=>message('读取设置失败',String(e)));

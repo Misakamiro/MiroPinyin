@@ -1,0 +1,33 @@
+---
+name: miro_ai
+version: "1.0"
+sort: by_weight
+...
+上下文窗口	shang xia wen chuang kou	2500
+上下文长度	shang xia wen chang du	2500
+多模态模型	duo mo tai mo xing	2500
+推理模型	tui li mo xing	2500
+推理引擎	tui li yin qing	2500
+生成式模型	sheng cheng shi mo xing	2500
+本地推理	ben di tui li	2500
+模型量化	mo xing liang hua	2500
+提示词工程	ti shi ci gong cheng	2500
+检索增强生成	jian suo zeng qiang sheng cheng	2500
+向量检索	xiang liang jian suo	2500
+智能体编排	zhi neng ti bian pai	2500
+模型上下文协议	mo xing shang xia wen xie yi	2500
+函数调用	han shu diao yong	2500
+上下文压缩	shang xia wen ya suo	2500
+思维链	si wei lian	2500
+首字延迟	shou zi yan chi	2500
+分词器	fen ci qi	2500
+注意力机制	zhu yi li ji zhi	2500
+显存占用率	xian cun zhan yong lv	2500
+大模型部署	da mo xing bu shu	2500
+图像生成	tu xiang sheng cheng	2500
+文生图	wen sheng tu	2500
+图生视频	tu sheng shi pin	2500
+负向提示词	fu xiang ti shi ci	2500
+蒸馏模型	zheng liu mo xing	2500
+端侧模型	duan ce mo xing	2500
+视觉模型	shi jue mo xing	2500

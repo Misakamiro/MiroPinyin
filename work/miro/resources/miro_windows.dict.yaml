@@ -1,0 +1,28 @@
+---
+name: miro_windows
+version: "1.0"
+sort: by_weight
+...
+注册表编辑器	zhu ce biao bian ji qi	2500
+注册表项	zhu ce biao xiang	2500
+启动项	qi dong xiang	2500
+任务计划程序	ren wu ji hua cheng xu	2500
+内核驱动	nei he qu dong	2500
+系统服务	xi tong fu wu	2500
+线程亲和性	xian cheng qin he xing	2500
+电源计划	dian yuan ji hua	2500
+处理器组	chu li qi zu	2500
+进程优先级	jin cheng you xian ji	2500
+系统托盘	xi tong tuo pan	2500
+任务管理器	ren wu guan li qi	2500
+窗口句柄	chuang kou ju bing	2500
+设备管理器	she bei guan li qi	2500
+驱动签名	qu dong qian ming	2500
+缩放比例	suo fang bi li	2500
+系统缩放	xi tong suo fang	2500
+显示缩放	xian shi suo fang	2500
+多显示器	duo xian shi qi	2500
+跨屏显示	kua ping xian shi	2500
+透明效果	tou ming xiao guo	2500
+高对比度	gao dui bi du	2500
+硬件加速	ying jian jia su	2500

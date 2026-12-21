@@ -1,0 +1,50 @@
+name: Windows x64
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pypinyin==0.55.0
+      - name: Package and verify installed configuration
+        run: ./work/miro/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiroPinyin-win-x64
+          if-no-files-found: error
+          path: |
+            dist/MiroPinyin.exe
+            dist/SHA256SUMS.txt
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MiroPinyin-win-x64
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$TAG" MiroPinyin.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --title "Miro 拼音 $TAG" --generate-notes

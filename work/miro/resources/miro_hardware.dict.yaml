@@ -1,0 +1,29 @@
+---
+name: miro_hardware
+version: "1.0"
+sort: by_weight
+...
+曲线优化器	qu xian you hua qi	2500
+核心电压	he xin dian ya	2500
+负载线校准	fu zai xian jiao zhun	2500
+处理器拓扑	chu li qi tuo pu	2500
+核心停放	he xin ting fang	2500
+全核频率	quan he pin lv	2500
+单核性能	dan he xing neng	2500
+内存时序	nei cun shi xu	2500
+内存控制器	nei cun kong zhi qi	2500
+内存延迟	nei cun yan chi	2500
+核显调度	he xian diao du	2500
+功耗限制	gong hao xian zhi	2500
+内存超频	nei cun chao pin	2500
+显存带宽	xian cun dai kuan	2500
+内存稳定性	nei cun wen ding xing	2500
+温度墙	wen du qiang	2500
+功耗墙	gong hao qiang	2500
+低负载重启	di fu zai chong qi	2500
+待机功耗	dai ji gong hao	2500
+水冷头	shui leng tou	2500
+冷排风扇	leng pai feng shan	2500
+缓存一致性	huan cun yi zhi xing	2500
+总线频率	zong xian pin lv	2500
+体质分数	ti zhi fen shu	2500
