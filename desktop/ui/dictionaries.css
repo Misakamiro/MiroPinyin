@@ -1,0 +1,15 @@
+.dict-heading{justify-content:space-between;margin-top:6px}
+.dict-heading h2{margin:0}
+.dict-line,.dict-term{display:grid;grid-template-columns:minmax(0,1fr) auto auto 38px;align-items:center;gap:8px;padding:12px 0;border-bottom:1px solid var(--line)}
+.dict-line label{display:flex;align-items:center;min-width:0;gap:10px;cursor:pointer}
+.dict-line span,.dict-term>*{min-width:0;overflow-wrap:anywhere}
+.dict-line small{display:block;color:var(--muted);margin-top:4px}
+.dict-line button,.dict-line select{padding:7px 10px}
+.dict-remove{font:16px 'Segoe Fluent Icons','Segoe MDL2 Assets';border:none}
+.dict-detail{background:var(--rail);padding:4px 14px 10px;overflow-wrap:anywhere}
+.dict-detail input[type=search]{min-width:0;flex:1 1 128px;height:38px;padding:6px 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
+.dict-term{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) 90px;padding:6px 0}
+.dict-term span{color:var(--muted);font-size:13px}
+.dict-term button{padding:6px}
+.dict-detail [aria-pressed=true]{color:var(--blue);background:var(--active);border-color:var(--blue)}
+@media(max-width:740px){.dict-line{grid-template-columns:auto auto minmax(38px,1fr)}.dict-line label{grid-column:1/-1}.dict-remove{justify-self:end}.dict-line select,.dict-line button{padding:6px}.dict-detail{padding-inline:8px}}

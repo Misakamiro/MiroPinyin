@@ -248,10 +248,14 @@ static class Program {
         var arg=args.FirstOrDefault();
         try{
             if(arg is "--native" or "--original")return Manager.Native(arg=="--original");
+            if(arg=="--replace-software")return Manager.ReplaceSoftware(args);
+            if(arg=="--verify-software")return Manager.VerifyUpgrade(args);
+            if(arg=="--updated"){Manager.FinishUpdate(args);arg=null;}
             if(arg=="--test"){
                 if(Manager.RestartVerified(500,500,true)||Manager.RestartVerified(500,800,false)||!Manager.RestartVerified(500,800,true))throw new Exception("restart check failed");
                 var dir=Directory.CreateTempSubdirectory("Miro-Test-").FullName;
                 var test=new Manager(dir);var opt=new Options{Smart=false};
+                Manager.TestSoftware(dir);
                 test.Apply(opt).GetAwaiter().GetResult();
                 var snap=test.Backup();opt.Groups.Clear();test.Apply(opt).GetAwaiter().GetResult();
                 test.Restore(snap);
@@ -281,6 +285,13 @@ static class Program {
                 var model=Environment.GetEnvironmentVariable("MIRO_TEST_MODEL");
                 Manager.TestEditor(test);
                 Desktop.Verify(test);
+                Manager.VerifyDictionaryImport();
+                var memory=Path.Combine(test.Root,"miro_choices.stats");
+                File.WriteAllText(memory,"fixture\nabc\t测试\t1\t0\t1\n");
+                var beforeClear=test.Backup();
+                test.ClearMiroChoices();
+                if(File.ReadAllLines(memory).Length!=1||File.ReadAllText(memory).Contains("测试"))throw new Exception("Miro preferences remained");
+                using(var backup=System.IO.Compression.ZipFile.OpenRead(beforeClear))if(backup.GetEntry("miro_choices.stats")!=null)throw new Exception("Preferences included in backup");
                 if(!string.IsNullOrEmpty(model)){
                     File.Copy(model,Path.Combine(test.Root,Manager.Model));
                     opt.Smart=true;opt.Groups=Manager.Groups.Keys.ToList();
@@ -289,7 +300,8 @@ static class Program {
                     var smartPatch=Manager.ReadPatch(Path.Combine(test.Root,"rime_ice.custom.yaml"));
                     if(smartPatch["engine/filters/+"]!.AsArray().Count(x=>x?.ToString()=="lua_filter@*miro_rank")!=1)throw new Exception("duplicate ranker");
                     opt.Smart=false;test.Apply(opt).GetAwaiter().GetResult();
-                    if(File.ReadAllText(Path.Combine(test.Root,"rime_ice.custom.yaml")).Contains("miro_rank"))throw new Exception("light mode");
+                    var light=File.ReadAllText(Path.Combine(test.Root,"rime_ice.custom.yaml"));
+                    if(light.Contains("miro_rank")||light.Contains("miro_next"))throw new Exception("light mode");
                     opt.Smart=true;test.Apply(opt).GetAwaiter().GetResult();
                 }
                 File.WriteAllText(Path.Combine(Environment.CurrentDirectory,"sandbox.txt"),dir);

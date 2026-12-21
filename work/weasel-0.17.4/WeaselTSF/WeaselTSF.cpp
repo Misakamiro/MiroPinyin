@@ -55,6 +55,8 @@ STDAPI WeaselTSF::QueryInterface(REFIID riid, void** ppvObject) {
     *ppvObject = (ITfThreadMgrEventSink*)this;
   else if (IsEqualIID(riid, IID_ITfTextEditSink))
     *ppvObject = (ITfTextEditSink*)this;
+  else if (IsEqualIID(riid, IID_ITfMouseSink))
+    *ppvObject = (ITfMouseSink*)this;
   else if (IsEqualIID(riid, IID_ITfTextLayoutSink))
     *ppvObject = (ITfTextLayoutSink*)this;
   else if (IsEqualIID(riid, IID_ITfKeyEventSink))
@@ -95,6 +97,7 @@ STDAPI WeaselTSF::Activate(ITfThreadMgr* pThreadMgr, TfClientId tfClientId) {
 }
 
 STDAPI WeaselTSF::Deactivate() {
+  _ResetMiroContext();
   m_client.EndSession();
 
   _InitTextEditSink(com_ptr<ITfDocumentMgr>());

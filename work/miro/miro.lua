@@ -6,6 +6,7 @@ local shortcuts = {
   webview2="WebView2", winui3="WinUI3", directx12="DirectX12"
 }
 local function refresh(env)
+  env.last_refresh=os.time()
   env.entries = {}
   local f=io.open(rime_api.get_user_data_dir().."/miro_words.tsv","r")
   if not f then return end
@@ -18,11 +19,34 @@ local function refresh(env)
     end
   end
   f:close()
+  for _,list in pairs(env.entries) do
+    table.sort(list,function(a,b) return a[2]>b[2] end)
+  end
 end
-function M.init(env) refresh(env) end
+function M.init(env)
+  refresh(env)
+  env.pins={}
+  local pins=io.open(rime_api.get_user_data_dir().."/miro_import_pins.tsv","r")
+  if pins then
+    for line in pins:lines() do
+      local text,code=line:match("^([^\t]+)\t([a-z]+)$")
+      if code then env.pins[code]=text end
+    end
+    pins:close()
+  end
+end
 function M.func(input,seg,env)
   if seg.start~=0 then return end
-  if #input==1 then refresh(env) end
+  if input=="~" and env.engine.context:get_option("miro_local_context") then
+    for word in env.engine.context:get_property("miro_next"):gmatch("%S+") do
+      local cand=Candidate("miro_predict",0,1,word,"")
+      cand.preedit=" "
+      cand.quality=1000
+      yield(cand)
+    end
+    return
+  end
+  if #input==1 and os.time()~=env.last_refresh then refresh(env) end
   local function emit(text,rank)
     local cand=Candidate("miro",seg.start,seg._end,text,"")
     cand.quality=rank
@@ -30,8 +54,8 @@ function M.func(input,seg,env)
   end
   if shortcuts[input] then emit(shortcuts[input],100) end
   local list=env.entries[input]
+  if env.pins[input] and not (list and list[1][2]>=100) then emit(env.pins[input],80) end
   if list then
-    table.sort(list,function(x,y) return x[2]>y[2] end)
     for _,entry in ipairs(list) do emit(entry[1],entry[2]) end
   end
 end

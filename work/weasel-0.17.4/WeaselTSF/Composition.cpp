@@ -285,6 +285,7 @@ class CInlinePreeditEditSession : public CEditSession {
 
 STDAPI CInlinePreeditEditSession::DoEditSession(TfEditCookie ec) {
   std::wstring preedit = _context->preedit.str;
+  if (!_pTextService->MiroCurrent(_context->miroRevision)) return S_FALSE;
 
   com_ptr<ITfRange> pRangeComposition;
   if (_pComposition == nullptr)
@@ -305,8 +306,7 @@ STDAPI CInlinePreeditEditSession::DoEditSession(TfEditCookie ec) {
     }
   }
 
-  _pTextService->_SetCompositionDisplayAttributes(ec, _pContext,
-                                                  pRangeComposition);
+  _pTextService->MiroMouse(ec, _pContext, pRangeComposition, *_context);
 
   /* Set caret */
   LONG cch;
@@ -431,7 +431,60 @@ void WeaselTSF::_AbortComposition(bool clear) {
 }
 
 void WeaselTSF::_FinalizeComposition() {
+  MiroUnadvise();
+  _miroPreedit.clear();
+  _miroRevision = 0;
   _pComposition = nullptr;
+}
+
+void WeaselTSF::MiroUnadvise() {
+  if (_miroTracker && _miroCookie != TF_INVALID_COOKIE)
+    _miroTracker->UnadviseMouseSink(_miroCookie);
+  _miroTracker = nullptr;
+  _miroCookie = TF_INVALID_COOKIE;
+}
+
+void WeaselTSF::MiroMouse(TfEditCookie ec, ITfContext* ctx, ITfRange* range,
+                          const weasel::Context& view) {
+  MiroUnadvise();
+  if (!view.miroRevision || !_miroFocus || ctx != _miroContext) {
+    _SetCompositionDisplayAttributes(ec, ctx, range);
+    return;
+  }
+  if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&_miroTracker))) && _miroTracker) {
+    if (_miroTracker->AdviseMouseSink(range, this, &_miroCookie) != S_OK)
+      MiroUnadvise();
+  }
+  _ClearCompositionDisplayAttributes(ec, ctx);
+  for (const auto& mark : view.miroMarks) {
+    com_ptr<ITfRange> segment;
+    if (FAILED(range->Clone(&segment))) continue;
+    LONG shifted = 0;
+    if (FAILED(segment->Collapse(ec, TF_ANCHOR_START)) ||
+        FAILED(segment->ShiftEnd(ec, mark.end, &shifted, nullptr)) || shifted != mark.end ||
+        FAILED(segment->ShiftStart(ec, mark.start, &shifted, nullptr)) || shifted != mark.start) continue;
+    _SetCompositionDisplayAttributes(ec, ctx, segment);
+  }
+}
+
+bool WeaselTSF::MiroSelect(size_t edge) {
+  if (!_miroRevision || !_miroFocus || GetFocus() != _miroFocus ||
+      !_IsComposing() || _pEditSessionContext != _miroContext ||
+      edge >= _miroPreedit.size()) return false;
+  unsigned pos = 0;
+  for (size_t i=0; i<edge; ++i) if (_miroPreedit[i] != L' ') ++pos;
+  if (pos >= 4096) return false;
+  weasel::KeyEvent key(0xe000 | pos, 0x4000 | _miroRevision);
+  if (!m_client.ProcessKeyEvent(key)) return false;
+  _UpdateComposition(_pEditSessionContext);
+  return true;
+}
+
+STDAPI WeaselTSF::OnMouseEvent(ULONG edge, ULONG quadrant, DWORD buttons, BOOL* eaten) {
+  if (!eaten) return E_POINTER;
+  if (quadrant < 2 && edge) --edge;
+  *eaten = (buttons & MK_LBUTTON) && MiroSelect(edge);
+  return S_OK;
 }
 
 void WeaselTSF::_SetComposition(com_ptr<ITfComposition> pComposition) {

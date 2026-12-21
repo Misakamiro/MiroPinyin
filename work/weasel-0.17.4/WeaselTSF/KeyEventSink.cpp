@@ -10,8 +10,8 @@ static int keyCountToSimulate = 0;
 
 void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
   if (_miroFocus && (GetFocus() != _miroFocus || wParam == VK_RETURN ||
-      wParam == VK_TAB || wParam == VK_ESCAPE || (wParam == VK_BACK && !_IsComposing()) ||
-      (wParam >= VK_PRIOR && wParam <= VK_DOWN))) _ResetMiroContext();
+      wParam == VK_TAB || (!_IsComposing() && (wParam == VK_ESCAPE ||
+      wParam == VK_BACK || (wParam >= VK_PRIOR && wParam <= VK_DOWN))))) _ResetMiroContext();
   // when _IsKeyboardDisabled don't eat the key,
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {

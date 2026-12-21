@@ -1,0 +1,17 @@
+.learn-summary{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:8px 0 18px;color:var(--muted)}
+.learn-summary b{color:var(--ink);font-size:16px}
+.learning .buttons{gap:8px}
+.learning input[type=search]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 12px;height:38px;flex:1 1 130px;min-width:0}
+.learn-refresh{font:16px 'Segoe Fluent Icons','Segoe MDL2 Assets';width:38px;padding:0}
+.learning table{border-collapse:collapse;width:100%;table-layout:fixed;font-variant-numeric:tabular-nums}
+.learning th,.learning td{text-align:center;padding:10px 4px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.learning th{color:var(--muted);background:var(--rail);font-weight:500;font-size:13px;position:sticky;top:0}
+.learning th:first-child,.learning td:first-child{text-align:left;width:34%;padding-left:10px}
+.learning th:nth-child(4){width:28%}
+.learning td:nth-child(4),.learning small{font-size:12px;color:var(--muted)}
+.learning small{display:block;margin-top:4px}
+.learning td button{border:none;color:var(--blue);background:transparent;padding:4px;min-height:32px}
+.learning td button:hover{background:var(--active)}
+.learning tbody tr:hover{background:var(--rail)}
+.learning .learn-empty{padding:36px 0;text-align:center;border-top:1px solid var(--line)}
+@media(max-width:700px){.learning th:first-child,.learning td:first-child{width:32%;padding-left:3px}.learning th:nth-child(4){width:26%}.learning th,.learning td{padding:8px 2px}.learning td button{font-size:13px;padding:2px}}

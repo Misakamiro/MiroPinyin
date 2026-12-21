@@ -27,13 +27,19 @@ internal static class Desktop {
                 try{
                     var input=JsonNode.Parse(line)!.AsObject();
                     var action=input["action"]!.GetValue<string>();
-                    if(manager.Testing && action is not ("status" or "apply"))throw new InvalidOperationException();
+                    if(manager.Testing && action is not ("status" or "learning" or "apply" or "job-progress" or "job-cancel"))throw new InvalidOperationException();
                     response=JsonSerializer.Serialize(Process(manager,action,input["data"]!.AsObject()));
                 }catch(Exception ex){response=JsonSerializer.Serialize(new{error=ex.Message});}
                 child.StandardInput.WriteLine(response);
+                if(manager.ExitForUpdate){
+                    child.StandardInput.Close();
+                    if(!child.WaitForExit(4000))child.Kill();
+                    return 0;
+                }
             }
             child.WaitForExit();return child.ExitCode;
         }finally{
+            manager.FinishJob();
             try{File.Delete(program);folder.Delete();}catch(IOException){}
         }
     }
@@ -58,6 +64,29 @@ internal static class Desktop {
     }
 
     static object Process(Manager manager,string action,JsonObject data){
+        if(action is "job-progress" or "job-cancel")return manager.PollJob(action=="job-cancel");
+        if(manager.JobActive)throw new InvalidOperationException("请等待当前操作完成。");
+        if(action.StartsWith("software-",StringComparison.Ordinal))return manager.Software(action[9..]);
+        if(manager.Updating)throw new InvalidOperationException("正在更新软件，请稍后再试。");
+        if(action=="dictionary-open"){
+            var dialog=new OpenFileDialog{Title="导入个人词库",CheckFileExists=true,
+                Filter="词库文件|*.txt;*.csv;*.tsv;*.xlsx;*.xls;*.yaml;*.yml;*.scel|文本和表格|*.txt;*.csv;*.tsv;*.xlsx;*.xls|Rime 词库|*.yaml;*.yml|搜狗细胞词库|*.scel"};
+            if(dialog.ShowDialog()!=true)return new{cancelled=true};
+            var path=dialog.FileName;
+            return manager.StartJob(()=>manager.PreviewDictionary(path),true);
+        }
+        if(action=="dictionary-search")return manager.SearchDictionary(data["id"]!.GetValue<string>(),
+            data["query"]!.GetValue<string>(),data["offset"]!.GetValue<int>());
+        if(action=="dictionary-discard"){
+            manager.DiscardDictionary(data["id"]!.GetValue<string>());
+            return new{};
+        }
+        if(action is "apply" or "update" or "reload" or "backup" or "restore" or "reset" or "repair" or "forget-one" or "forget-all" or "forget")
+            return manager.StartJob(()=>Execute(manager,action,data),action is "apply" or "update");
+        return Execute(manager,action,data);
+    }
+
+    static object Execute(Manager manager,string action,JsonObject data){
         string Words()=>File.Exists(manager.Words)?File.ReadAllText(manager.Words):"";
         var message="操作已完成。";
         switch(action){
@@ -65,8 +94,9 @@ internal static class Desktop {
                 manager.Detect();
                 var options=manager.Testing?manager.Load():manager.ReadCurrent();
                 if(!manager.Installed&&!File.Exists(Path.Combine(manager.Root,Manager.Model)))options.Smart=false;
-                return new {ready=manager.Ready,current=manager.Current(),enhanced=manager.Enhanced,options,documents=manager.Documents(),
+                return new {ready=manager.Ready,current=manager.Current(),enhanced=manager.Enhanced,version=Manager.DisplayVersion,olderEnhanced=manager.OlderEnhanced,options,documents=manager.Documents(),
                     hint=manager.RestartHint(),schedule=manager.ScheduleStatus(),words=Words(),
+                    smartStatus=manager.SmartStatus(),
                     log=File.Exists(manager.Log)?string.Join("\n",File.ReadLines(manager.Log).TakeLast(10).Reverse()):"",
                     backups=Directory.Exists(manager.Backups)?Directory.GetFiles(manager.Backups,"*.zip").Select(Path.GetFileName).OrderDescending().ToArray():Array.Empty<string>()};
             case "install":
@@ -89,11 +119,22 @@ internal static class Desktop {
                 message="设置已应用。";
                 if(manager.Testing)break;
                 if(data["native"] is JsonValue flag&&flag.GetValue<bool>()!=manager.Enhanced){
+                    manager.Progress("切换候选窗","输入设置已保存，请查看 Windows 权限提示。",null,false);
                     try{manager.SwitchNative(!flag.GetValue<bool>());message+=flag.GetValue<bool>()?"\n需要重启电脑。"+Manager.RestartText:"\n已恢复原版候选框。";}
                     catch(Exception error){message+="\n候选窗切换未完成："+error.Message;}
                 }
+                manager.Progress("核对词库更新任务","输入设置已生效，正在检查更新周期。",null,false);
                 try{manager.RetrySchedule();}catch(Exception error){message+="\n更新任务未配置："+error.Message;}
                 break;
+            case "learning":return manager.Learning();
+            case "forget-one":
+            case "forget-all":
+                var selection=data["name"]!.AsObject();
+                message=manager.ForgetChoices(selection["version"]!.GetValue<string>(),
+                    action=="forget-one"?selection["code"]!.GetValue<string>():null,
+                    action=="forget-one"?selection["text"]!.GetValue<string>():null);
+                break;
+            case "forget":manager.ClearMiroChoices();message="已清除 Miro 纠错偏好，保留 Rime 学习词库和个人短语。";break;
             case "words":
                 var lines=data["words"]!.GetValue<string>().Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
                 if(lines.Any(line=>!Regex.IsMatch(line,@"^[^\t]+\t[a-z]+\t(10|100)$")))throw new InvalidDataException("请使用 Tab 分隔短语、拼音和权重。");
@@ -102,19 +143,36 @@ internal static class Desktop {
             case "export":
                 var path=SaveAs("Miro-词库.zip","ZIP|*.zip");
                 if(path!=null)manager.Export(path,data["settings"]!.Deserialize<Options>()!.Groups);else message="已取消导出。";break;
-            case "backup":manager.Backup();break;
-            case "restore":manager.Restore(Path.Combine(manager.Backups,Path.GetFileName(data["name"]!.GetValue<string>())));break;
-            case "reset":manager.Unmanage();break;
-            case "reload":manager.Deploy();break;
+            case "backup":manager.Progress("创建备份","正在压缩并校验当前设置。",null,false);manager.Backup();break;
+            case "restore":manager.Progress("恢复配置","先备份当前设置，再恢复所选备份。",null,false);manager.Restore(Path.Combine(manager.Backups,Path.GetFileName(data["name"]!.GetValue<string>())));break;
+            case "reset":manager.Progress("恢复初始配置","正在备份当前配置。",null,false);manager.Unmanage();break;
+            case "reload":manager.Progress("重新加载输入法","正在编译词典。",null,false);manager.Deploy();break;
             case "folder":Manager.Open(manager.Root);break;
             case "update":manager.Update().GetAwaiter().GetResult();break;
-            case "repair":manager.RetrySchedule();break;
+            case "repair":manager.Progress("修复词库更新任务","正在核对更新周期。",null,false);manager.RetrySchedule();break;
             default:throw new InvalidOperationException("未知操作。");
         }
         return new{message};
     }
 
     internal static void Verify(Manager test){
+        test.VerifyResume();
+        test.VerifyLearning();
+        File.AppendAllText("check.log","learning records: parse, exact forget, stale request, clear OK\n");
+        using(var ready=new ManualResetEventSlim()){
+            test.StartJob(()=>{
+                test.Progress("下载测试","等待取消",25,true);
+                ready.Set();
+                test.Cancel.WaitHandle.WaitOne(3000);
+                test.Cancel.ThrowIfCancellationRequested();
+                throw new Exception("Cancellation was not delivered");
+            },true);
+            if(!ready.Wait(3000)||JsonSerializer.SerializeToNode(test.PollJob(false))!["percent"]!.GetValue<double>()!=25)
+                throw new Exception("Download progress missing");
+            test.PollJob(true);
+            test.FinishJob();
+            if(test.JobActive||test.Cancel.CanBeCanceled)throw new Exception("Job state leaked");
+        }
         File.AppendAllText("check.log","installer\n");
         using var stream=Installer();
         File.AppendAllText("check.log","ui bridge\n");

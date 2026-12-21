@@ -16,6 +16,8 @@ namespace Miro;
 public class Options {
     public bool Ice {get;set;} = true;
     public bool Smart {get;set;} = true;
+    public bool Predict {get;set;} = true;
+    public bool Remember {get;set;} = true;
     public bool Skin {get;set;} = true;
     public bool Mixed {get;set;} = true;
     public bool Games {get;set;} = true;
@@ -31,6 +33,7 @@ public class Options {
     public int Days {get;set;}=7;
     public string Apps {get;set;}="";
     public List<string> Groups {get;set;}=Manager.Groups.Keys.ToList();
+    public List<UserDictionary> Dictionaries {get;set;}=[];
 }
 
 public sealed partial class Manager {
@@ -59,6 +62,10 @@ public sealed partial class Manager {
     public string State=>Path.Combine(Home,"options.json");
     public string Backups=>Path.Combine(Home,"备份");
     public string Words=>Path.Combine(Root,"miro_words.tsv");
+    public void ClearMiroChoices(){
+        RemoveChoices(Revision(ReadChoices()),null,null);
+        if(!Testing&&Ready)Deploy();
+    }
     public string Log=>Path.Combine(Home,"updates.log");
     public string Deployer=>Path.Combine(Bin,"WeaselDeployer.exe");
     public string Core=>Path.Combine(Bin,"WeaselServer.exe");
@@ -92,7 +99,13 @@ public sealed partial class Manager {
     static int Exec(string path,params string[] args){
         var info=new ProcessStartInfo(path){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(path)!};
         foreach(var a in args)info.ArgumentList.Add(a);
-        using var p=Process.Start(info)!;p.WaitForExit();return p.ExitCode;
+        using var p=Process.Start(info)!;
+        if(!p.WaitForExit(180000)){
+            if(!p.HasExited)p.Kill();
+            p.WaitForExit();
+            throw new TimeoutException("小狼毫部署超过 3 分钟，请检查输入法状态后重试。");
+        }
+        return p.ExitCode;
     }
     public void Deploy(){
         if(Testing)return;
@@ -106,22 +119,26 @@ public sealed partial class Manager {
     public string Backup(bool auto=false){
         Directory.CreateDirectory(Backups);
         var path=Path.Combine(Backups,(auto?"自动":"手动")+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".zip");
-        using(var z=ZipFile.Open(path+".tmp",ZipArchiveMode.Create)){
+        var partial=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{WriteBackup(partial);File.Move(partial,path);}finally{File.Delete(partial);}
+        if(auto)foreach(var old in Directory.GetFiles(Backups,"自动*.zip").OrderDescending().Skip(5))File.Delete(old);
+        return path;
+    }
+    void WriteBackup(string path){
+        using(var z=ZipFile.Open(path,ZipArchiveMode.Create)){
             foreach(var part in new[]{"","cn_dicts","en_dicts","lua","opencc"}){
                 var dir=Path.Combine(Root,part);
                 if(!Directory.Exists(dir))continue;
                 foreach(var f in Directory.EnumerateFiles(dir,"*",new EnumerationOptions{RecurseSubdirectories=part!="",AttributesToSkip=FileAttributes.ReparsePoint})){
                     var rel=Path.GetRelativePath(Root,f).Replace('\\','/');
-                    if(part=="" && (!Regex.IsMatch(rel,@"\.(yaml|txt|tsv|lua)$")||rel is "installation.yaml" or "user.yaml"))continue;
+                    if(part=="" && rel!=Lexicon && (!Regex.IsMatch(rel,@"\.(yaml|txt|tsv|lua)$")||rel is "installation.yaml" or "user.yaml"))continue;
+                    Cancel.ThrowIfCancellationRequested();
                     z.CreateEntryFromFile(f,rel,CompressionLevel.Fastest);
                 }
             }
             if(Installed)z.CreateEntryFromFile(State,"_state.json");
         }
-        using(var z=ZipFile.OpenRead(path+".tmp"))foreach(var e in z.Entries){using var f=e.Open();f.CopyTo(Stream.Null);}
-        File.Move(path+".tmp",path);
-        if(auto)foreach(var old in Directory.GetFiles(Backups,"自动*.zip").OrderDescending().Skip(5))File.Delete(old);
-        return path;
+        using(var z=ZipFile.OpenRead(path))foreach(var e in z.Entries){Cancel.ThrowIfCancellationRequested();using var f=e.Open();f.CopyTo(Stream.Null);}
     }
     string Safe(string rel){
         var path=Path.GetFullPath(Path.Combine(Root,rel));
@@ -130,10 +147,16 @@ public sealed partial class Manager {
     }
     void ExtractSnapshot(string path){
         using var z=ZipFile.OpenRead(path);
+        bool hadImports=Installed&&Load().Dictionaries.Count>0;
         foreach(var e in z.Entries){
             var f=e.FullName=="_state.json"?State:Safe(e.FullName);
             Directory.CreateDirectory(Path.GetDirectoryName(f)!);
             e.ExtractToFile(f,true);
+        }
+        if(hadImports&&z.GetEntry(Catalog)==null){
+            foreach(var key in new[]{Catalog,PinsFile,Table+".dict.yaml"})
+                if(z.GetEntry(key)==null)File.Delete(Safe(key));
+            if(z.GetEntry("_state.json")==null)File.Delete(State);
         }
     }
     public void Restore(string path){
@@ -151,32 +174,49 @@ public sealed partial class Manager {
             if(archive.GetEntry(name)==null&&File.Exists(Safe(name)))File.Delete(Safe(name));
         Deploy();File.Delete(State);Note("已停止维护。");
     }
-    async Task Fetch(string url,string target){
+    async Task Fetch(string url,string target,HttpClient? client=null){
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        var label=Path.GetFileName(target)==Model+".partial"?"万象模型":Path.GetFileName(target);
         for(int i=0;;i++){
             try{
+                Cancel.ThrowIfCancellationRequested();
                 using var req=new HttpRequestMessage(HttpMethod.Get,url);
                 long length=File.Exists(target)?new FileInfo(target).Length:0;
                 if(length>0)req.Headers.Range=new(length,null);
-                using var resp=await Net.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,Cancel);
-                resp.EnsureSuccessStatusCode();
+                Progress("正在连接下载服务器",$"{label} · 第 {i+1}/3 次尝试，连续 30 秒无响应将停止本次请求。",null,true);
                 using var timeout=CancellationTokenSource.CreateLinkedTokenSource(Cancel);
-                timeout.CancelAfter(TimeSpan.FromMinutes(20));
-                await using var f=new FileStream(target,resp.StatusCode==System.Net.HttpStatusCode.PartialContent?FileMode.Append:FileMode.Create);
-                long start=f.Length,total=resp.Content.Headers.ContentLength.GetValueOrDefault()+start;
+                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                using var resp=await (client??Net).SendAsync(req,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+                bool resume=resp.StatusCode==System.Net.HttpStatusCode.PartialContent;
+                var range=resp.Content.Headers.ContentRange;
+                if(resp.StatusCode==System.Net.HttpStatusCode.RequestedRangeNotSatisfiable||
+                    (resume&&(range?.Unit!="bytes"||range.From!=length||!range.Length.HasValue||range.To!=range.Length-1))){
+                    File.Delete(target);
+                    throw new IOException("服务器返回的续传位置不一致");
+                }
+                resp.EnsureSuccessStatusCode();
+                await using var f=new FileStream(target,resume?FileMode.Append:FileMode.Create);
+                long start=f.Length,total=resume?range!.Length!.Value:resp.Content.Headers.ContentLength.GetValueOrDefault();
                 var watch=Stopwatch.StartNew();
+                Progress("正在下载 "+label,$"已接收 {start/1048576d:F1} MiB",total>0?100d*start/total:null,true);
                 await using var input=await resp.Content.ReadAsStreamAsync(timeout.Token);
                 byte[] chunk=new byte[131072];int count;long last=0;
                 while((count=await input.ReadAsync(chunk,timeout.Token))>0){
+                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
                     await f.WriteAsync(chunk.AsMemory(0,count),timeout.Token);
                     if(watch.ElapsedMilliseconds-last<150)continue;
                     last=watch.ElapsedMilliseconds;
                     var rate=(f.Length-start)/1048576d/watch.Elapsed.TotalSeconds;
-                    Progress($"正在下载 {Path.GetFileName(target)}",total>0?$"{f.Length/1048576d:F1} / {total/1048576d:F1} MiB  ·  {rate:F1} MiB/s":$"{f.Length/1048576d:F1} MiB  ·  {rate:F1} MiB/s",total>0?100d*f.Length/total:null,true);
+                    Progress("正在下载 "+label,total>0?$"{f.Length/1048576d:F1} / {total/1048576d:F1} MiB · {rate:F1} MiB/s · {100d*f.Length/total:F0}%":$"{f.Length/1048576d:F1} MiB · {rate:F1} MiB/s",total>0?100d*f.Length/total:null,true);
                 }
                 if(total>0&&f.Length!=total)throw new IOException("下载不完整");
                 return;
-            }catch(Exception)when(i<2&&!Cancel.IsCancellationRequested){await Task.Delay(1200*(i+1),Cancel);}
+            }catch(Exception ex)when(!Cancel.IsCancellationRequested&&ex is HttpRequestException or IOException or OperationCanceledException){
+                var reason=ex is OperationCanceledException?"连续 30 秒未收到数据":ex.Message;
+                if(i>=2)throw new IOException($"{label}下载失败：{reason}。请检查网络后重试。",ex);
+                Progress("正在重试下载",reason+"，即将重新连接。",null,true);
+                await Task.Delay(1200*(i+1),Cancel);
+            }
         }
     }
     public async Task PrepareBase(string stage){
@@ -232,6 +272,7 @@ public sealed partial class Manager {
                 if(!dict.Contains("import_tables:"))throw new Exception("不兼容的雾凇词典。");
                 dict=Regex.Replace(dict,@"(?m)^[ \t]*- cn_dicts/miro_[a-z]+[ \t]*\r?\n","");
                 var names=new List<string>();
+                PrepareDictionaries(o,edits,names);
                 foreach(var group in o.Groups.Where(Groups.ContainsKey).Distinct()){
                     var name="cn_dicts/miro_"+group;
                     var existing=Regex.IsMatch(dict,@"(?m)^\s*-\s+cn_dicts/personal_"+group+@"(?:\s|$)");
@@ -250,9 +291,24 @@ public sealed partial class Manager {
                 cfg["translator/enable_correction"]=false;cfg["translator/enable_user_dict"]??=true;
                 var filters=cfg["engine/filters/+"]?.DeepClone().AsArray()??new JsonArray();
                 const string ranker="lua_filter@*miro_rank";
+                const string hook="engine/processors/@before 0";
+                const string predictor="lua_processor@*miro_next";
+                if(cfg[hook]?.ToString()==predictor)cfg.Remove(hook);
+                cfg["miro/remember"]=o.Smart&&o.Remember;
+                cfg["miro/predict"]=o.Smart&&o.Predict;
+                ConfigureCollection(cfg,o.Smart,files.GetValueOrDefault("rime_ice.schema.yaml"));
+                if(o.Smart){
+                    if(cfg.ContainsKey(hook))throw new InvalidDataException("现有按键处理器占用了智能输入位置。请保留原配置，改用轻量模式，或在配置编辑器中调整处理顺序。");
+                    cfg[hook]=predictor;
+                    edits["lua/miro_next.lua"]=Text(z,"lua/miro_next.lua");
+                }
                 foreach(var filter in filters.Where(x=>x?.ToString()==ranker).ToArray())filters.Remove(filter);
                 if(o.Smart){
                     edits["lua/miro_rank.lua"]=Text(z,"lua/miro_rank.lua");
+                    edits["lua/miro_assist.lua"]=Text(z,"lua/miro_assist.lua");
+                    edits["lua/miro_lattice.lua"]=Text(z,"lua/miro_lattice.lua");
+                    edits["lua/miro_gc.lua"]=Text(z,"lua/miro_gc.lua");
+                    edits["lua/miro_memory.lua"]=Text(z,"lua/miro_memory.lua");
                     edits["miro_rank.tsv"]=string.Join("\n",Text(z,"miro_rank.tsv").Split('\n').Where(row=>row.Contains('\t')&&o.Groups.Contains(row.Split('\t')[0])).Select(row=>row[(row.IndexOf('\t')+1)..]));
                     filters.Add(ranker);
                 }
@@ -260,10 +316,12 @@ public sealed partial class Manager {
                 cfg["switches/@2/reset"]=0;cfg["switches/@3/reset"]=o.Emoji?1:0;
                 if(o.Smart){
                     if(!File.Exists(Safe(Model))||Hash(Safe(Model))!=ModelHash){
-                        Status("正在获取万象模型，约 366 MiB…");
-                        var f=Path.Combine(tmp.FullName,Model);
-                        await Fetch("https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/"+Model,f);
-                        if(Hash(f)!=ModelHash)throw new Exception("模型校验失败，请先选择轻量模式。");
+                        var f=Path.Combine(Home,Model+".partial");
+                        Progress("准备万象模型","首次启用需要下载约 366 MiB，支持断点续传。",null,true);
+                        if(!File.Exists(f)||Hash(f)!=ModelHash)
+                            await Fetch("https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/"+Model,f);
+                        Progress("校验万象模型","正在检查下载文件是否完整。",null,true);
+                        if(Hash(f)!=ModelHash){File.Delete(f);throw new InvalidDataException("万象模型校验失败，请重新下载。");}
                         files[Model]=f;
                     }
                     cfg["grammar"]=JsonNode.Parse("""{"language":"wanxiang-lts-zh-hans","collocation_max_length":6,"collocation_min_length":3,"collocation_penalty":-12,"non_collocation_penalty":-6,"weak_collocation_penalty":-100,"rear_penalty":-18}""");
@@ -274,7 +332,7 @@ public sealed partial class Manager {
                 edits["lua/miro.lua"]=Text(z,"lua/miro.lua");
                 cfg["miro/mixed"]=o.Mixed;
                 list.Add("lua_translator@*miro");
-                cfg["recognizer/patterns/miro"]="^(;[a-z]*|webview2|winui3|directx12?)$";
+                cfg["recognizer/patterns/miro"]=o.Smart&&o.Predict?"^(~|;[a-z]*|webview2|winui3|directx12?)$":"^(;[a-z]*|webview2|winui3|directx12?)$";
                 if(o.Mixed){
                     edits["miro_terms.txt"]=Text(z,"miro_terms.txt");
                     list.Add("table_translator@miro_terms");
@@ -318,6 +376,8 @@ public sealed partial class Manager {
                 }
                 edits["weasel.custom.yaml"]=Patch(ui);
             }
+            if(!o.Ice&&!JsonNode.DeepEquals(JsonSerializer.SerializeToNode(o.Dictionaries),JsonSerializer.SerializeToNode(Load().Dictionaries)))
+                throw new InvalidDataException("请先开启雾凇拼音，再应用个人词库。");
             if(original!=null&&draft!=null)MergeEditor(edits,original,draft);
             Progress("备份原来的设置","备份完成后才会修改文件",null,true);
             var before=Backup(true);
@@ -325,10 +385,29 @@ public sealed partial class Manager {
             Cancel.ThrowIfCancellationRequested();
             Progress("保存设置和词库","请保持窗口打开",null,false);
             if(!File.Exists(Path.Combine(Home,"original.zip")))File.Copy(before,Path.Combine(Home,"original.zip"));
-            var added=files.Keys.Concat(edits.Keys).Distinct().Where(f=>!File.Exists(Safe(f))).ToArray();
+            var added=files.Keys.Concat(edits.Keys).Concat(o.Smart&&o.Ice?[Lexicon]:Array.Empty<string>()).Distinct().Where(f=>!File.Exists(Safe(f))).ToArray();
+            string? previousModel=null;
             try{
-                foreach(var kv in files){var f=Safe(kv.Key);Directory.CreateDirectory(Path.GetDirectoryName(f)!);File.Copy(kv.Value,f,true);}
+                foreach(var kv in files){
+                    var f=Safe(kv.Key);Directory.CreateDirectory(Path.GetDirectoryName(f)!);
+                    if(kv.Key==Model){
+                        var staged=f+"."+Guid.NewGuid().ToString("N")+".tmp";
+                        try{
+                            File.Copy(kv.Value,staged);
+                            if(Hash(staged)!=ModelHash)throw new InvalidDataException("万象模型写入校验失败。");
+                            if(File.Exists(f)){
+                                var saved=staged+".previous";
+                                File.Replace(staged,f,saved);
+                                previousModel=saved;
+                            }else File.Move(staged,f);
+                        }finally{File.Delete(staged);}
+                    }else File.Copy(kv.Value,f,true);
+                }
                 foreach(var kv in edits)Put(Safe(kv.Key),kv.Value);
+                if(o.Ice&&o.Smart){
+                    Progress("更新智能索引","整理本机已启用的拼音词库",null,false);
+                    BuildLexicon();
+                }
                 Progress("重新加载输入法","正在编译词典，大词库需要多等一会儿。",null,false);
                 Deploy();
                 Progress("检查设置是否生效","读取刚生成的输入方案",null,false);
@@ -336,9 +415,18 @@ public sealed partial class Manager {
                 if(!Testing&&o.Ice&&SmartNow!=o.Smart)throw new Exception("智能模式与所选设置不一致。");
                 if(!Testing&&o.Ice&&File.ReadAllText(Schema).Contains("lua_filter@*miro_rank")!=o.Smart)throw new Exception("智能排序模块未正确加载。");
                 Put(State,JsonSerializer.Serialize(o,Json));
+                pendingDictionaries.Clear();
             }catch{
+                Progress("恢复原来的设置","新配置没有通过检查，正在恢复之前的文件。",null,false);
+                if(previousModel!=null)File.Move(previousModel,Safe(Model),true);
                 foreach(var key in added)File.Delete(Safe(key));
                 ExtractSnapshot(before);Deploy();throw;
+            }
+            if(previousModel!=null){
+                try{File.Delete(previousModel);}catch(IOException){}catch(UnauthorizedAccessException){}
+            }
+            if(files.TryGetValue(Model,out var downloaded)){
+                try{File.Delete(downloaded);}catch(IOException){}catch(UnauthorizedAccessException){}
             }
             Note("已应用所选组件。");
         }finally{tmp.Delete(true);}
@@ -376,12 +464,16 @@ public sealed partial class Manager {
                 if(!Regex.IsMatch(s,@"(?m)^name:\s*"+Regex.Escape(Path.GetFileName(key).Split('.')[0])+@"\s*$")||!s.Contains("\n...")||s.Contains('\0')||s.Contains("import_tables:")||s.Count(c=>c=='\n')<File.ReadLines(orig).Count()*.9)throw new Exception("词表校验失败："+key);
                 changes.Add(key);
             }
-            if(changes.Count>0){
+            if(changes.Count>0||(Load().Smart&&!File.Exists(Safe(Lexicon)))){
                 Cancel.ThrowIfCancellationRequested();
                 Progress("备份并更新词库","正在重新加载输入法",null,false);
                 var snapshot=Backup(true);
-                try{foreach(var k in changes)File.Copy(Path.Combine(stage.FullName,k),Safe(k),true);Deploy();}
-                catch{ExtractSnapshot(snapshot);Deploy();throw;}
+                bool hadIndex=File.Exists(Safe(Lexicon));
+                try{
+                    foreach(var k in changes)File.Copy(Path.Combine(stage.FullName,k),Safe(k),true);
+                    if(Load().Smart)BuildLexicon();
+                    Deploy();
+                }catch{if(!hadIndex)File.Delete(Safe(Lexicon));ExtractSnapshot(snapshot);Deploy();throw;}
             }
             Put(Path.Combine(Home,"last"),DateTime.UtcNow.ToString("O"));
             Note(changes.Count==0?"公共词表已是最新。":$"已更新 {changes.Count} 份公共词表。");
@@ -420,10 +512,18 @@ public sealed partial class Manager {
         var pending=new List<(string path,string temp,string rollback,string expected)>();
         var done=new Stack<(string path,string rollback)>();
         try{
+            var receipt=Path.Combine(dir,WindowReceipt);
+            if(File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint)||
+               File.Exists(receipt)&&File.GetAttributes(receipt).HasFlag(FileAttributes.ReparsePoint))return 4;
+            var serverHash=Hash(file);
+            var clientHash=Hash(Client);
+            bool knownPair=MatchesInstalledPair(dir,serverHash,clientHash);
             foreach(var part in files){
                 var current=Hash(part.path);
+                if(current!=(part.path==file?serverHash:clientHash))return 3;
                 var integrated=EmbeddedHash(part.name);
-                if(current!=part.original && current!=integrated && !(part.path==file ? current is PriorServer or Server12 : current==Client12))return 3;
+                if(current!=part.original && current!=integrated && !knownPair &&
+                   !(part.path==file&&current==PriorServer&&clientHash==OriginalClient))return 3;
                 var desired=restore?part.original:integrated;
                 if(current==desired)continue;
                 var backup=part.path+".miro-original";
@@ -439,18 +539,49 @@ public sealed partial class Manager {
             Exec(file,"/q");
             for(int i=0;i<40&&Process.GetProcessesByName("WeaselServer").Length>0;i++)Thread.Sleep(100);
             if(Process.GetProcessesByName("WeaselServer").Length>0)return 5;
+            var modelParts=z.Entries.Where(e=>e.FullName.StartsWith("native/miro-lm/",StringComparison.Ordinal)).ToArray();
+            var modelDir=Path.Combine(dir,"miro-lm");
+            if(Directory.Exists(modelDir)&&File.GetAttributes(modelDir).HasFlag(FileAttributes.ReparsePoint))return 4;
+            if(modelParts.Length>0&&!restore)Directory.CreateDirectory(modelDir);
+            foreach(var entry in modelParts){
+                if(entry.Name.Length==0||entry.FullName!="native/miro-lm/"+entry.Name)throw new InvalidDataException();
+                var path=Path.Combine(modelDir,entry.Name);
+                var exists=File.Exists(path);
+                if(exists&&File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))throw new IOException();
+                if(restore){
+                    if(!exists)continue;
+                    var old=path+"."+Guid.NewGuid().ToString("N")+".old";
+                    File.Move(path,old);
+                    done.Push((path,old));
+                    continue;
+                }
+                var tmp=path+"."+Guid.NewGuid().ToString("N");
+                try{
+                    entry.ExtractToFile(tmp);
+                    using(var input=entry.Open())
+                        if(Hash(tmp)!=Convert.ToHexString(SHA256.HashData(input)))throw new InvalidDataException();
+                    if(exists)File.Replace(tmp,path,tmp+".old");else File.Move(tmp,path);
+                    done.Push((path,exists?tmp+".old":""));
+                }finally{File.Delete(tmp);}
+            }
             foreach(var p in pending.OrderBy(x=>x.path==file)){
                 File.Replace(p.temp,p.path,p.rollback);
                 done.Push((p.path,p.rollback));
                 if(Hash(p.path)!=p.expected)throw new IOException("Hash mismatch");
             }
+            // Commit the installation receipt last, alongside the protected binaries.
+            if(restore)File.Delete(receipt);
+            else Put(receipt,EmbeddedHash("WeaselServer.exe")+"\n"+EmbeddedHash("weaselx64.dll")+"\n");
         }catch{
-            while(done.TryPop(out var x))File.Replace(x.rollback,x.path,null);
+            while(done.TryPop(out var x)){
+                if(x.rollback=="")File.Delete(x.path);
+                else File.Move(x.rollback,x.path,true);
+            }
             return 7;
         }finally{
             foreach(var p in pending)if(File.Exists(p.temp))File.Delete(p.temp);
         }
-        foreach(var p in pending)File.Delete(p.rollback);
+        foreach(var part in done)if(part.rollback.Length>0)File.Delete(part.rollback);
         return 0;
     }
     public void SwitchNative(bool restore){

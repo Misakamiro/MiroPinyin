@@ -23,6 +23,20 @@ void ContextUpdater::Store(Deserializer::KeyType const& k,
   if (!m_pTarget->p_context || k.size() < 2)
     return;
 
+  if (k[1] == L"miro") {
+    auto ctx = m_pTarget->p_context;
+    std::wistringstream input(value);
+    unsigned rev = 0;
+    if (!(input >> rev) || rev == 0 || rev > 16383) return;
+    ctx->miroRevision = rev;
+    int from, to;
+    wchar_t separator, colon;
+    while (ctx->miroMarks.size() < 2 && input >> separator >> from >> colon >> to) {
+      if (separator != L',' || colon != L':' || from < 0 || to <= from || to > 4096) break;
+      ctx->miroMarks.emplace_back(from, to, -1);
+    }
+    return;
+  }
   if (k[1] == L"preedit") {
     _StoreText(m_pTarget->p_context->preedit, k, value);
     return;
