@@ -279,6 +279,8 @@ static class Program {
                     var fixture=Path.Combine(dir,"fixture.yaml");File.WriteAllText(fixture,other);Manager.ReadPatch(fixture);
                 }
                 var model=Environment.GetEnvironmentVariable("MIRO_TEST_MODEL");
+                Manager.TestEditor(test);
+                Desktop.Verify(test);
                 if(!string.IsNullOrEmpty(model)){
                     File.Copy(model,Path.Combine(test.Root,Manager.Model));
                     opt.Smart=true;opt.Groups=Manager.Groups.Keys.ToList();
@@ -309,6 +311,7 @@ static class Program {
                 }
                 m.Schedule(m.Load().Days);return 0;
             }
+            if(arg==null)return Desktop.Run(m);
             var app=new Application();
             var window=new MainWindow(m);
             if(arg=="--render"){window.Render(Environment.CurrentDirectory);return 0;}

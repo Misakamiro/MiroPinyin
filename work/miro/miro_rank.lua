@@ -29,6 +29,7 @@ function M.init(env)
   end
   env.words,env.prefix,env.suffix,env.pairs = {},{},{},{}
   local prefix,suffix={},{}
+  env.abbrev={}
   local file=io.open(rime_api.get_user_data_dir()..'/miro_rank.tsv','r')
   if not file then return end
   for line in file:lines() do
@@ -36,6 +37,13 @@ function M.init(env)
     if text then
       local key=code:gsub(' ','')
       local word=text..':'..key..':'..weight..';'
+      if #key>=7 then
+        local initials=code:gsub('([a-z])[a-z]*','%1'):gsub(' ','')
+        if #initials>=3 then
+          local short=code:match('^[a-z]+')..initials:sub(2)
+          index(env.abbrev,short:sub(1,2),'|'..short..'='..text..';')
+        end
+      end
       if text=='灰原' or text=='提示一下' or text=='提示一些' then env.words[text]=true end
       index(prefix,key:sub(1,4),word)
       if #key>=7 then index(suffix,key:sub(-4),word) end
@@ -51,6 +59,14 @@ end
 
 local function edit(raw,key)
   if math.abs(#raw-#key)>1 or raw==key then return end
+  if #key>=9 and #key-#raw==1 then
+    local normal=key:gsub('([aei]n)g','%1',1)
+    if #normal==#raw and normal~=raw then
+      local pos=1
+      while raw:byte(pos)==normal:byte(pos) do pos=pos+1 end
+      if normal:sub(pos+1)==raw:sub(pos+1) and (neighbors[raw:sub(pos,pos)] or ''):find(normal:sub(pos,pos),1,true) then return 1.9 end
+    end
+  end
   local pos=1
   while pos<=math.min(#raw,#key) and raw:byte(pos)==key:byte(pos) do pos=pos+1 end
   local left,right=raw:sub(pos),key:sub(pos)
@@ -107,6 +123,8 @@ local function rank(top,raw,env,head,tail,prior)
   local first=top[1]
   if not first or first.start~=0 or first.type=='miro' or first.type=='custom_phrase' then return end
   local wanted=env.acronyms[raw] or preference(raw,prior,env,seen)
+  local mixed=env.abbrev[raw:sub(1,2)]
+  local short=mixed and mixed:match('|'..raw..'=([^;]+);')
   if prior~='' and not wanted then
     local bucket=env.pairs[prior:sub(-3)]
     for length=12,6,-3 do
@@ -137,6 +155,8 @@ local function rank(top,raw,env,head,tail,prior)
       if cand._end==#raw and cand:get_genuine().type=='phrase' then full=cand.text break end
     end
     promote(full,1)
+  elseif short and first._end<#raw and not seen[short] then
+    promote(short,2)
   elseif raw=='nihao' and first.text=='你还' then
     promote('你好',1)
   elseif #raw>=6 and not exact and first.type~='user_phrase' then
@@ -151,6 +171,12 @@ local function rank(top,raw,env,head,tail,prior)
           local cost=edit(raw,key)
           if cost then
             local score=cost+math.min(3,math.log(tonumber(weight)+1)/3)
+            local pairsForContext=env.pairs[prior:sub(-3)]
+            if pairsForContext then
+              for left,right in pairsForContext:gmatch('|([^=]+)=([^|]+)') do
+                if prior:sub(-#left)==left and (' '..right..' '):find(' '..text..' ',1,true) then score=score+1.5 break end
+              end
+            end
             if score>bestScore then second,bestScore,best=bestScore,score,text
             elseif score>second then second=score end
           end
@@ -180,7 +206,7 @@ function M.func(input,env)
   tail=tail and tail:match('|'..raw:sub(-4)..'=([^|]+)')
   local prior=ctx:get_property('miro_previous') or ''
   prior=prior:gsub('^.*[.!?;\n]',''):gsub('^.*。',''):gsub('^.*！',''):gsub('^.*？',''):gsub('^.*；','')
-  if not env.acronyms[raw] and not head and not tail and raw~='nihao' and raw~='tishiyix' and raw~='huiyuan' and prior=='' then
+  if not env.acronyms[raw] and not head and not tail and not env.abbrev[raw:sub(1,2)] and raw~='nihao' and raw~='tishiyix' and raw~='huiyuan' and prior=='' then
     for cand in input:iter() do yield(cand) end
     return
   end

@@ -10,7 +10,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,6 +22,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pypinyin==0.55.0
+      - name: Test desktop settings
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          npm install --no-save --ignore-scripts playwright-core@1.56.1
+          node desktop/test-ui.cjs
       - name: Package and verify installed configuration
         run: ./work/miro/build.ps1
       - uses: actions/upload-artifact@v4

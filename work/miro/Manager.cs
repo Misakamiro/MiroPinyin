@@ -204,7 +204,7 @@ public sealed partial class Manager {
             if(!File.Exists(f)||!Hash(f).Equals(kv.Value,StringComparison.OrdinalIgnoreCase))throw new Exception("上游文件与当前发行版不一致，请使用离线版。");
         }
     }
-    public async Task Apply(Options o){
+    public async Task Apply(Options o,JsonObject? original=null,JsonObject? draft=null){
         Detect();
         Progress("检查输入法","确认安装位置和所需文件",null,true);
         Cancel.ThrowIfCancellationRequested();
@@ -247,7 +247,7 @@ public sealed partial class Manager {
                 if(!end.Success)throw new Exception("词典格式不兼容");
                 edits["rime_ice.dict.yaml"]=dict.Insert(end.Index,string.Concat(names.Select(s=>"  - "+s+"\n")));
                 var cfg=ReadPatch(Safe("rime_ice.custom.yaml"));
-                cfg["translator/enable_correction"]=false;cfg["translator/enable_user_dict"]=true;
+                cfg["translator/enable_correction"]=false;cfg["translator/enable_user_dict"]??=true;
                 var filters=cfg["engine/filters/+"]?.DeepClone().AsArray()??new JsonArray();
                 const string ranker="lua_filter@*miro_rank";
                 foreach(var filter in filters.Where(x=>x?.ToString()==ranker).ToArray())filters.Remove(filter);
@@ -286,7 +286,7 @@ public sealed partial class Manager {
                 var schemas=def["schema_list"]?.DeepClone().AsArray()??new JsonArray();
                 if(!schemas.Any(x=>x is JsonObject map && map["schema"]?.ToString()=="rime_ice" || x?.ToString()=="rime_ice"))schemas.Insert(0,new JsonObject{["schema"]="rime_ice"});
                 def["schema_list"]=schemas;def["menu/page_size"]=o.Count;
-                def["ascii_composer/switch_key/Shift_R"]=o.Right?"commit_code":"noop";
+                if(original==null||def["ascii_composer/switch_key/Shift_R"]==null)def["ascii_composer/switch_key/Shift_R"]=o.Right?"commit_code":"noop";
                 edits["default.custom.yaml"]=Patch(def);
             }
             if(o.Skin||o.Games||o.Coding||o.Apps.Length>0){
@@ -296,8 +296,10 @@ public sealed partial class Manager {
                     bool app=kv.Key.StartsWith("app_options/");
                     bool dev=Regex.IsMatch(kv.Key,"/(code|devenv|wt|pwsh|powershell|windowsterminal|cmd|notepad|wechat|weixin|qq|codex|chatgpt)\\.");
                     if(app?(dev?o.Coding:o.Games):o.Skin){
-                        if(kv.Key=="style/layout" && ui[kv.Key] is JsonObject layout){
-                            foreach(var pair in kv.Value!.AsObject())layout[pair.Key]=pair.Value?.DeepClone();
+                        if((kv.Key=="style/layout"||kv.Key.StartsWith("preset_color_schemes/")) && ui[kv.Key] is JsonObject layout){
+                            foreach(var pair in kv.Value!.AsObject())layout[pair.Key]??=pair.Value?.DeepClone();
+                        }else if(!app&&original!=null&&ui.ContainsKey(kv.Key)){
+                            continue;
                         }else ui[kv.Key]=kv.Value?.DeepClone();
                     }
                 }
@@ -306,7 +308,7 @@ public sealed partial class Manager {
                     ui["style/color_scheme_dark"]=o.Theme==1?"win_light":"win_dark";
                     ui["style/font_point"]=o.Font;ui["style/layout"]!["candidate_spacing"]=o.Gap;
                     ui["style/layout"]!["corner_radius"]=o.Radius;
-                    ui["style/mark_text"]="";
+                    ui["style/mark_text"]??="";
                 }
                 foreach(var line in o.Apps.Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)){
                     var pair=line.Split('=');
@@ -316,8 +318,10 @@ public sealed partial class Manager {
                 }
                 edits["weasel.custom.yaml"]=Patch(ui);
             }
+            if(original!=null&&draft!=null)MergeEditor(edits,original,draft);
             Progress("备份原来的设置","备份完成后才会修改文件",null,true);
             var before=Backup(true);
+            if(original!=null&&!JsonNode.DeepEquals(original,Documents()))throw new InvalidDataException("配置已变化，请重新载入。");
             Cancel.ThrowIfCancellationRequested();
             Progress("保存设置和词库","请保持窗口打开",null,false);
             if(!File.Exists(Path.Combine(Home,"original.zip")))File.Copy(before,Path.Combine(Home,"original.zip"));
