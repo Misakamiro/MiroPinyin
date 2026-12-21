@@ -27,8 +27,21 @@ public sealed partial class Manager {
     }
     const string Server13="1ACAC352A161B0F17C1810501644D78A863663E112ACC79AA5B62C548E3B715A";
     const string Client13="660BF965D505E100CB3AE596D14CC633558D643DA8C6867362B141C665078A87";
-    public bool OlderEnhanced=>Ready&&File.Exists(Client)&&!Enhanced&&
-        ((Hash(Core)==Server12&&Hash(Client)==Client12)||(Hash(Core)==Server13&&Hash(Client)==Client13));
+    const string ServerRc5="2C49DB6F82F8B57565BD17EE9D90D511AA28843A5DFDF585AD5A00173D0BE0BB";
+    const string ClientRc5="1A7297668C93A23D912C5D51C9E1EBD3A7C1625EBF41FC0217CFCA71555D63A6";
+    const string WindowReceipt="miro-window.sha256";
+    static bool MatchesInstalledPair(string dir,string server,string client){
+        if((server==Server12&&client==Client12)||(server==Server13&&client==Client13)||
+           (server==ServerRc5&&client==ClientRc5))return true;
+        var path=Path.Combine(dir,WindowReceipt);
+        try{
+            var file=new FileInfo(path);
+            return file.Exists&&!file.Attributes.HasFlag(FileAttributes.ReparsePoint)&&file.Length==130&&
+                File.ReadAllText(path)==server+"\n"+client+"\n";
+        }catch(IOException){return false;}
+        catch(UnauthorizedAccessException){return false;}
+    }
+    public bool OlderEnhanced=>Ready&&File.Exists(Client)&&!Enhanced&&MatchesInstalledPair(Bin,Hash(Core),Hash(Client));
     const string OriginalServer="FEF5AF4516092A1CA26E4E307D118583AD3FF5DF547A35FB66CB490FF99EF35B";
     const string OriginalClient="D1986BDAE7A4807012B9DA84CF8CF1459F1B19474BC52A989FC689BC6219F370";
     static string Client=>Path.Combine(Environment.SystemDirectory,"weasel.dll");

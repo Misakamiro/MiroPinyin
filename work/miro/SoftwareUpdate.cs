@@ -251,6 +251,14 @@ public sealed partial class Manager {
         signature[0]^=1;
         try{VerifyManifest(bytes,signature,"v99.1.3",pub);throw new Exception("tampered signature accepted");}catch(InvalidDataException){}
         var targets=new[]{"user.test","stable.test"}.Select(p=>Path.Combine(dir,p)).ToArray();
+        var server=Hash(next);
+        var client=Convert.ToHexString(SHA256.HashData(bytes));
+        Put(Path.Combine(dir,WindowReceipt),server+"\n"+client+"\n");
+        if(!MatchesInstalledPair(dir,server,client)||MatchesInstalledPair(dir,client,server)||
+           MatchesInstalledPair(dir,server,server)||MatchesInstalledPair(dir,client,client))
+            throw new Exception("native component pair validation failed");
+        File.Delete(Path.Combine(dir,WindowReceipt));
+        if(MatchesInstalledPair(dir,server,client))throw new Exception("unknown native build accepted");
         foreach(var path in targets)File.WriteAllText(path,"old");
         using(var locked=new FileStream(targets[1],FileMode.Open,FileAccess.Read,FileShare.None)){
             try{ReplaceCopies(next,targets,manifest,()=>{});throw new Exception("locked file replaced");}

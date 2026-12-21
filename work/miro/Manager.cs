@@ -451,10 +451,18 @@ public sealed partial class Manager {
         var pending=new List<(string path,string temp,string rollback,string expected)>();
         var done=new Stack<(string path,string rollback)>();
         try{
+            var receipt=Path.Combine(dir,WindowReceipt);
+            if(File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint)||
+               File.Exists(receipt)&&File.GetAttributes(receipt).HasFlag(FileAttributes.ReparsePoint))return 4;
+            var serverHash=Hash(file);
+            var clientHash=Hash(Client);
+            bool knownPair=MatchesInstalledPair(dir,serverHash,clientHash);
             foreach(var part in files){
                 var current=Hash(part.path);
+                if(current!=(part.path==file?serverHash:clientHash))return 3;
                 var integrated=EmbeddedHash(part.name);
-                if(current!=part.original && current!=integrated && !(part.path==file ? current is PriorServer or Server12 or Server13 : current is Client12 or Client13))return 3;
+                if(current!=part.original && current!=integrated && !knownPair &&
+                   !(part.path==file&&current==PriorServer&&clientHash==OriginalClient))return 3;
                 var desired=restore?part.original:integrated;
                 if(current==desired)continue;
                 var backup=part.path+".miro-original";
@@ -500,6 +508,9 @@ public sealed partial class Manager {
                 done.Push((p.path,p.rollback));
                 if(Hash(p.path)!=p.expected)throw new IOException("Hash mismatch");
             }
+            // Commit the installation receipt last, alongside the protected binaries.
+            if(restore)File.Delete(receipt);
+            else Put(receipt,EmbeddedHash("WeaselServer.exe")+"\n"+EmbeddedHash("weaselx64.dll")+"\n");
         }catch{
             while(done.TryPop(out var x)){
                 if(x.rollback=="")File.Delete(x.path);
