@@ -9,6 +9,8 @@ extra = {
     'internet': '名场面 热搜榜 直播间 弹幕互动 收藏夹 评论区 一键三连 网盘链接 网络延迟'
 }
 
+extra["general"] += " 及时纠正 即使如此 及时处理 即时通信 即时消息 输入方式 输入法 学点新东西 学点东西 新东西 新功能 这一季 这一集 结合上下文 结合语境 根据上下文 分析一下 解决问题 有点问题 这个问题 突发事件 工作时间 及时回复 实时更新 即时通讯 我想在 我在用 上买东西 什么时候更新"
+
 def build(files, dicts):
     from pypinyin import lazy_pinyin
     candidates = defaultdict(dict)
@@ -41,6 +43,10 @@ def build(files, dicts):
         for word,(code,weight) in sorted(words.items(),key=lambda pair:(pair[0] not in extra[group].split(),-pair[1][1])):
             rows.append(f'{group}\t{word}\t{code}\t{weight}')
     for left, options in sorted(contexts.items(),key=lambda pair:-max(pair[1].values()))[:3200]:
-        right=' '.join(sorted(options,key=options.get,reverse=True)[:6])
+        ordered=sorted(options,key=options.get,reverse=True)
+        right=' '.join(ordered[:6])
+        if len(left)>=2 and options[ordered[0]]>=20000 and options[ordered[0]]>=sum(options.values())*0.70:
+            suggestions=' '.join(word for word in ordered[:3] if options[word]>=options[ordered[0]]*0.15)
+            rows.append(f'general\t!{left}\t{suggestions}')
         rows.append(f'general\t@{left}\t{right}')
     return '\n'.join(rows)+'\n'

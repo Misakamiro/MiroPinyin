@@ -1,6 +1,6 @@
 const $=s=>document.querySelector(s);
 let invoke=window.__TAURI__?.core.invoke;
-const pages=['概览','输入习惯','词库管理','候选窗口','应用与游戏','个人短语','自动更新','备份与帮助','配置编辑器'];
+const pages=['概览','输入习惯','词库管理','候选窗口','应用与游戏','个人短语','更新','备份与帮助','配置编辑器'];
 const icons=[0xe80f,0xe765,0xe8f1,0xe7f4,0xe7fc,0xe734,0xe895,0xe897,0xe70f];
 const groups={general:'日常用语',anime:'二次元',game:'游戏',ai:'AI 与大模型',dev:'程序开发',hardware:'电脑硬件',performance:'游戏性能',windows:'Windows 系统',internet:'网络用语'};
 const defaults={Ice:true,Smart:true,Mixed:true,Skin:true,Games:true,Coding:true,Right:true,Emoji:false,Import:false,Count:7,Font:11,Gap:25,Radius:8,Theme:0,Days:7,Apps:'',Groups:Object.keys(groups)};
@@ -28,8 +28,9 @@ function draw(index){page=index;area.replaceChildren();area.scrollTop=0;document
   else if(page===8) editor();
   else if(page===4){toggle('Games','游戏默认英文','CS2、无畏契约等游戏中手动切换中文。增强候选窗定位失败时显示在左下方。');toggle('Coding','开发与聊天预设','终端和编辑器默认英文，微信、QQ 等默认中文。');add('h2','应用语言');add('p','每行一项：code.exe=英、notepad.exe=中。使用“跟随”取消指定语言。');edit(settings.Apps,9,v=>settings.Apps=v)}
   else if(page===5){add('p','每行填写短语、拼音和权重，用 Tab 分隔。收藏使用 10，置顶使用 100。');edit(words,13,v=>words=v);btn(actions(),'保存短语',()=>run('words'));add('h2','快捷输入');add('p','rq 日期　sj 时间　xq 星期　R12345 金额大写\n;jc 检查项目　;yh 优化需求　;cs 测试要求')}
-  else if(page===6){add('p',state.schedule);select('Days','检查周期',['关闭','每天','每 3 天','每周','每 14 天','每月'],[0,1,3,7,14,30]);add('p','仅更新公共中英文词表，个人短语、学习记录和语言模型保持不变。');const panel=actions();btn(panel,'检查并更新',()=>run('update'));btn(panel,'修复更新任务',()=>run('repair'));add('h2','最近记录');add('p',state.log||'暂无记录')}
-  else{add('p','备份包含设置、词库和收藏。自动备份最多保留五份。');const panel=actions();for(const [key,label] of [['backup','创建备份'],['reload','重新部署'],['folder','用户目录'],['reset','恢复初始配置']])btn(panel,label,()=>run(key));for(const name of state.backups)btn(row(name),'恢复',()=>run('restore',name));add('h2','Miro 拼音 1.4.0');add('p','Windows x64 · 小狼毫 0.17.4 · 雾凇拼音 · 万象语言模型\n安装后使用 Win + 空格切换到小狼毫，按 F4 选择雾凇拼音。')}
+  else if(page===6) updates();
+  else{add('p','备份包含设置、词库和收藏。自动备份最多保留五份。');const panel=actions();for(const [key,label] of [['backup','创建备份'],['reload','重新部署'],['folder','用户目录'],['reset','恢复初始配置']])btn(panel,label,()=>run(key));for(const name of state.backups)btn(row(name),'恢复',()=>run('restore',name));add('h2','Miro 拼音 '+(state.version||'预览'));add('p','Windows x64 · 小狼毫 0.17.4 · 雾凇拼音 · 万象语言模型\n安装后使用 Win + 空格切换到小狼毫，按 F4 选择雾凇拼音。')}
+  $('#version').textContent=(state.version||'预览')+' · Windows x64';
   if(page===1) inputSettings();
 }
 function message(title,text,confirm){dialog.querySelector('h2').textContent=title;dialog.querySelector('p').textContent=text;dialog.querySelector('progress').hidden=true;const panel=dialog.querySelector('.buttons');panel.replaceChildren();btn(panel,confirm?'取消':'关闭',()=>dialog.close());if(confirm)btn(panel,'继续',()=>{dialog.close();confirm()},true);dialog.showModal()}

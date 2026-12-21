@@ -77,6 +77,8 @@ class WeaselPanel
  private:
   bool miroExpanded = false;
   bool miroToolDown = false;
+  CRect miroRow;
+  Microsoft::WRL::ComPtr<IDWriteTextLayout> miroLayout;
   std::wstring miroInput;
   LRESULT OnMiroMenu(UINT, WPARAM, LPARAM, BOOL&);
   void MiroSave(size_t index, int action);

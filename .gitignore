@@ -37,6 +37,9 @@
 !/work/miro/build-window.ps1
 !/work/miro/package.py
 !/work/miro/tests/
+!/work/miro/engine/
+/work/miro/engine/target/
+!/work/miro/ci/
 !/work/miro/game-anchor-test.cpp
 **/__pycache__/
 **/*.userdb/

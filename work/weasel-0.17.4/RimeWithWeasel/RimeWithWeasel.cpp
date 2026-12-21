@@ -11,6 +11,8 @@
 #include <map>
 #include <regex>
 #include <rime_api.h>
+#include <fstream>
+#include <chrono>
 
 #define TRANSPARENT_COLOR 0x00000000
 #define ARGB2ABGR(value)                                 \
@@ -31,6 +33,68 @@ typedef enum { COLOR_ABGR = 0, COLOR_ARGB, COLOR_RGBA } ColorFormat;
 using namespace weasel;
 
 static RimeApi* rime_api;
+namespace {
+struct MiroScorer {
+  using Pick = size_t (*)(const char*, const char*);
+  using Clear = void (*)();
+  Pick pick = nullptr;
+  Clear clear = nullptr;
+  bool tried = false;
+  bool ready() {
+    if (tried) return pick != nullptr;
+    tried = true;
+    wchar_t file[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr,file,MAX_PATH) >= MAX_PATH) return false;
+    auto path = std::filesystem::path(file).parent_path()/L"miro-lm"/L"miro_lm.dll";
+    auto library = LoadLibraryExW(path.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!library) return false;
+    auto load = reinterpret_cast<bool(*)()>(GetProcAddress(library,"miro_load"));
+    clear = reinterpret_cast<Clear>(GetProcAddress(library,"miro_clear"));
+    if (load && clear && load())
+      pick = reinterpret_cast<Pick>(GetProcAddress(library,"miro_pick"));
+    return pick != nullptr;
+  }
+  void reset() { if (clear) clear(); }
+  void rank(RimeSessionId sid) {
+    char pool[4096] = {}, prior[128] = {};
+    if (!pick || !rime_api->get_property(sid,"miro_pool",pool,sizeof(pool))) return;
+    std::string request(pool);
+    const auto split=request.find('|');
+    const auto raw=rime_api->get_input(sid);
+    if (!raw || split==std::string::npos || request.substr(0,split)!=raw) return;
+    rime_api->get_property(sid,"miro_previous",prior,sizeof(prior));
+    auto words=request.substr(split+1);
+    const auto idx=pick(prior,words.c_str());
+    if (!idx || idx>=12) return;
+    std::istringstream stream(words);
+    std::string word;
+    for (size_t i=0;i<=idx;++i) if (!std::getline(stream,word,'|')) return;
+    // Rebuild the Rime menu before sending the response, so Space, number
+    // keys and mouse clicks see exactly the same candidate ordering.
+    rime_api->set_property(sid,"miro_best",(request+"|"+word).c_str());
+    rime_api->set_property(sid,"miro_refresh","1");
+    rime_api->process_key(sid,0xffcd,0);
+    rime_api->set_property(sid,"miro_refresh","");
+  }
+};
+MiroScorer miro;
+void FlushMiroChoices() {
+  char dir[4096] = {};
+  rime_api->get_user_data_dir_s(dir,sizeof(dir));
+  if (!*dir) return;
+  auto path=std::filesystem::u8path(dir)/L"miro_choices.stats";
+  auto pending=path.wstring()+L".pending";
+  if (GetFileAttributesW(pending.c_str())==INVALID_FILE_ATTRIBUTES) return;
+  std::string a,b;
+  {
+    std::ifstream oldFile(path),newFile(std::filesystem::path(pending),std::ios::in);
+    if (!std::getline(newFile,b) || b.empty()) return;
+    if (oldFile && (!std::getline(oldFile,a) || a!=b)) return;
+  }
+  MoveFileExW(pending.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+}
+}
 WeaselSessionId _GenerateNewWeaselSessionId(SessionStatusMap sm, DWORD pid) {
   if (sm.empty())
     return (WeaselSessionId)(pid + 1);
@@ -145,6 +209,7 @@ void RimeWithWeaselHandler::_Setup() {
 }
 
 void RimeWithWeaselHandler::Initialize() {
+  _putenv_s("MIRO_NATIVE_STATS","1");
   m_disabled = _IsDeployerRunning();
   if (m_disabled) {
     return;
@@ -189,6 +254,8 @@ void RimeWithWeaselHandler::Initialize() {
 }
 
 void RimeWithWeaselHandler::Finalize() {
+  miro.reset();
+  FlushMiroChoices();
   m_active_session = 0;
   m_disabled = true;
   m_session_status_map.clear();
@@ -311,8 +378,48 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   if (m_disabled)
     return FALSE;
   RimeSessionId session_id = to_session_id(ipc_id);
-  Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
-                                       expand_ibus_modifier(keyEvent.mask));
+  auto& current = get_session_status(ipc_id);
+  const auto started=std::chrono::steady_clock::now();
+  const bool letter=keyEvent.keycode>='a' && keyEvent.keycode<='z' && !keyEvent.mask;
+  bool score=false;
+  if (letter && rime_api->get_option(session_id,"miro_local_context") &&
+      !rime_api->get_option(session_id,"ascii_mode")) {
+    char enabled[8]={};
+    rime_api->get_property(session_id,"miro_model",enabled,sizeof(enabled));
+    score=enabled[0]=='1' && miro.ready();
+    if (score) {
+      if (!rime_api->get_option(session_id,"miro_neural"))
+        rime_api->set_option(session_id,"miro_neural",true);
+      rime_api->set_property(session_id,"miro_pool","");
+      rime_api->set_property(session_id,"miro_best","");
+    }
+  }
+  const bool click = (keyEvent.mask & 0xc000) == 0x4000 &&
+                     (keyEvent.keycode & 0xf000) == 0xe000;
+  Bool handled = False;
+  if (click) {
+    const size_t pos = keyEvent.keycode & 0xfff;
+    const char* raw = rime_api->get_input(session_id);
+    if (raw && current.miroRevision == (keyEvent.mask & 0x3fff) &&
+        current.miroInput == raw && pos < current.miroInput.size() &&
+        rime_api->get_option(session_id, "miro_local_context")) {
+      auto selection = current.miroInput + ":" + std::to_string(pos);
+      rime_api->set_property(session_id, "miro_click", selection.c_str());
+      handled = rime_api->process_key(session_id, 0xffcd, 0);
+      rime_api->set_property(session_id, "miro_click", "");
+    }
+  } else {
+    handled = rime_api->process_key(session_id, keyEvent.keycode,
+                                    expand_ibus_modifier(keyEvent.mask));
+  }
+  if (score && handled) {
+    RIME_STRUCT(RimeContext, preview);
+    if (rime_api->get_context(session_id,&preview)) {
+      rime_api->free_context(&preview);
+      if (std::chrono::steady_clock::now()-started < std::chrono::microseconds(3000))
+        miro.rank(session_id);
+    }
+  }
   // vim_mode when keydown only
   if (!handled && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
     bool isVimBackInCommandMode =
@@ -358,7 +465,14 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
              << ", index = " << index;
   if (m_disabled)
     return;
-  rime_api->select_candidate_on_current_page(to_session_id(ipc_id), index);
+  auto sid = to_session_id(ipc_id);
+  char editing[8] = {};
+  rime_api->get_property(sid, "miro_edit", editing, sizeof(editing));
+  auto raw = rime_api->get_input(sid);
+  if (index < 9 && (editing[0] == '1' || (raw && std::string(raw) == "~")))
+    rime_api->process_key(sid, int('1' + index), 0);
+  else
+    rime_api->select_candidate_on_current_page(sid, index);
 }
 
 bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
@@ -386,12 +500,14 @@ bool RimeWithWeaselHandler::ChangePage(bool backward,
 }
 
 void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
+  miro.reset();
   DLOG(INFO) << "Focus in: ipc_id = " << ipc_id
              << ", client_caps = " << client_caps;
   if (m_disabled)
     return;
   auto sid = to_session_id(ipc_id);
   if (sid) {
+    get_session_status(ipc_id).miroInput.clear();
     rime_api->set_property(sid, "miro_previous", "");
     rime_api->set_option(sid, "miro_local_context", client_caps == 0x4D13);
   }
@@ -400,9 +516,11 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
 }
 
 void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
+  miro.reset();
   if (!m_disabled && ipc_id) {
     auto sid = to_session_id(ipc_id);
     if (sid) {
+      get_session_status(ipc_id).miroInput.clear();
       rime_api->set_option(sid, "miro_local_context", false);
       rime_api->set_property(sid, "miro_previous", "");
     }
@@ -804,6 +922,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   RimeSessionId session_id = session_status.session_id;
   RIME_STRUCT(RimeCommit, commit);
   if (rime_api->get_commit(session_id, &commit)) {
+    FlushMiroChoices();
     if (rime_api->get_option(session_id, "miro_local_context")) {
       char prior[128] = {};
       rime_api->get_property(session_id, "miro_previous", prior, sizeof(prior));
@@ -852,8 +971,48 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
 
   RIME_STRUCT(RimeContext, ctx);
   if (rime_api->get_context(session_id, &ctx)) {
+    session_status.miroInput.clear();
     if (is_composing) {
       actions.insert("ctx");
+      std::string localDisplay;
+      if (session_status.style.preedit_type == UIStyle::COMPOSITION &&
+          rime_api->get_option(session_id, "miro_local_context") &&
+          ctx.composition.preedit && ctx.menu.num_candidates > 0) {
+        char ready[8] = {}, editing[8] = {}, marks[4200] = {};
+        rime_api->get_property(session_id, "miro_ready", ready, sizeof(ready));
+        rime_api->get_property(session_id, "miro_edit", editing, sizeof(editing));
+        auto input = rime_api->get_input(session_id);
+        std::string raw = input ? input : "";
+        std::string shown = ctx.composition.preedit;
+        if (editing[0] == '1') {
+          char surround[8194] = {};
+          rime_api->get_property(session_id, "miro_surround", surround, sizeof(surround));
+          std::string parts = surround;
+          auto divider = parts.find('|');
+          if (divider != std::string::npos &&
+              parts.find_first_not_of(" abcdefghijklmnopqrstuvwxyz|") == std::string::npos) {
+            localDisplay = parts.substr(0,divider) + shown + parts.substr(divider+1);
+            const auto start = static_cast<int>(divider);
+            const int end = start + utf8towcslen(shown.c_str(),(int)shown.size());
+            messages.push_back("ctx.preedit=" + escape_string<char>(localDisplay) + '\n');
+            messages.push_back("ctx.preedit.cursor=" + std::to_string(start) + "," +
+                               std::to_string(end) + "," + std::to_string(end) + '\n');
+          }
+        }
+        shown.erase(std::remove(shown.begin(), shown.end(), ' '), shown.end());
+        if (ready[0] == '1' && editing[0] == 0 && !raw.empty() &&
+            raw.size() <= 4096 && shown == raw &&
+            raw.find_first_not_of("abcdefghijklmnopqrstuvwxyz") == std::string::npos) {
+          session_status.miroInput = raw;
+          session_status.miroRevision = (session_status.miroRevision % 16383) + 1;
+          rime_api->get_property(session_id, "miro_span", marks, sizeof(marks));
+          std::string spans = marks;
+          spans = spans.rfind(raw + "|", 0) == 0 ? spans.substr(raw.size()+1) : "";
+          if (spans.find_first_not_of("0123456789:,") != std::string::npos) spans.clear();
+          messages.push_back("ctx.miro=" + std::to_string(session_status.miroRevision) +
+                             "," + spans + "\n");
+        }
+      }
       switch (session_status.style.preedit_type) {
         case UIStyle::PREVIEW:
           if (ctx.commit_text_preview != NULL) {
@@ -871,6 +1030,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
           }
           // no preview, fall back to composition
         case UIStyle::COMPOSITION:
+          if (!localDisplay.empty()) break;
           messages.push_back(std::string("ctx.preedit=") +
                              escape_string<char>(ctx.composition.preedit) +
                              '\n');

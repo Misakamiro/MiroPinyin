@@ -1,0 +1,8 @@
+LIBRARY WinSparkle.dll
+EXPORTS
+win_sparkle_set_appcast_url
+win_sparkle_check_update_with_ui
+win_sparkle_set_registry_path
+win_sparkle_set_lang
+win_sparkle_init
+win_sparkle_cleanup

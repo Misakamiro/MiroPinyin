@@ -76,8 +76,27 @@ STDAPI WeaselTSF::DoEditSession(TfEditCookie ec) {
     } else if (!_status.composing && _IsComposing()) {
       _EndComposition(_pEditSessionContext, true);
     }
+    if (!_miroFocus) context->miroRevision = 0;
+    _miroRevision = context->miroRevision;
+    _miroPreedit = _miroRevision ? context->preedit.str : L"";
+    for (auto& mark : context->miroMarks) {
+      int raw = 0, start = -1, end = -1;
+      for (int i=0; i<static_cast<int>(_miroPreedit.size()); ++i) {
+        if (_miroPreedit[i] == L' ') continue;
+        if (raw == mark.start) start = i;
+        if (++raw == mark.end) { end=i+1; break; }
+      }
+      mark = (start >= 0 && end > start) ? weasel::TextRange(start,end,-1)
+                                         : weasel::TextRange();
+    }
     if (_IsComposing() && config.inline_preedit) {
       _ShowInlinePreedit(_pEditSessionContext, context);
+      if (_miroRevision && !_miroTracker && context->aux.empty()) {
+        context->aux.str = context->preedit.str;
+        context->miroFallback = true;
+      }
+    } else {
+      MiroUnadvise();
     }
     _UpdateCompositionWindow(_pEditSessionContext);
   }

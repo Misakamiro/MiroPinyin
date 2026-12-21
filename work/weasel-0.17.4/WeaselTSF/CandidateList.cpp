@@ -435,7 +435,9 @@ void WeaselTSF::HandleUICallback(size_t* const sel,
                                  size_t* const hov,
                                  bool* const next,
                                  bool* const scroll_next) {
-  if (sel)
+  if (sel && (*sel & 0x80000000u)) {
+    if (((*sel >> 16) & 0x3fff) == _miroRevision) MiroSelect(*sel & 0xffff);
+  } else if (sel)
     _SelectCandidateOnCurrentPage(*sel);
   else if (hov)
     _HandleMouseHoverEvent(*hov);

@@ -11,6 +11,7 @@ class CCompartmentEventSink;
 class WeaselTSF : public ITfTextInputProcessorEx,
                   public ITfThreadMgrEventSink,
                   public ITfTextEditSink,
+                  public ITfMouseSink,
                   public ITfTextLayoutSink,
                   public ITfKeyEventSink,
                   public ITfCompositionSink,
@@ -50,6 +51,11 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                          ITfEditRecord* pEditRecord);
 
   /* ITfTextLayoutSink */
+  STDMETHODIMP OnMouseEvent(ULONG edge, ULONG quadrant, DWORD buttons, BOOL* eaten);
+  void MiroMouse(TfEditCookie ec, ITfContext* ctx, ITfRange* range,
+                 const weasel::Context& view);
+  void MiroUnadvise();
+  bool MiroCurrent(unsigned revision) const { return revision == _miroRevision; }
   STDMETHODIMP OnLayoutChange(ITfContext* pContext,
                               TfLayoutCode lcode,
                               ITfContextView* pContextView);
@@ -207,7 +213,15 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   com_ptr<ITfContext> _pEditSessionContext;
   com_ptr<ITfContext> _miroContext;
   HWND _miroFocus = nullptr;
+  com_ptr<ITfMouseTracker> _miroTracker;
+  DWORD _miroCookie = TF_INVALID_COOKIE;
+  std::wstring _miroPreedit;
+  unsigned _miroRevision = 0;
+  bool MiroSelect(size_t edge);
   void _ResetMiroContext() {
+    MiroUnadvise();
+    _miroRevision = 0;
+    _miroPreedit.clear();
     if (_miroFocus) m_client.FocusOut();
     _miroFocus = nullptr;
     _miroContext = nullptr;

@@ -31,6 +31,11 @@ internal static class Desktop {
                     response=JsonSerializer.Serialize(Process(manager,action,input["data"]!.AsObject()));
                 }catch(Exception ex){response=JsonSerializer.Serialize(new{error=ex.Message});}
                 child.StandardInput.WriteLine(response);
+                if(manager.ExitForUpdate){
+                    child.StandardInput.Close();
+                    if(!child.WaitForExit(4000))child.Kill();
+                    return 0;
+                }
             }
             child.WaitForExit();return child.ExitCode;
         }finally{
@@ -58,6 +63,8 @@ internal static class Desktop {
     }
 
     static object Process(Manager manager,string action,JsonObject data){
+        if(action.StartsWith("software-",StringComparison.Ordinal))return manager.Software(action[9..]);
+        if(manager.Updating)throw new InvalidOperationException("正在更新软件，请稍后再试。");
         string Words()=>File.Exists(manager.Words)?File.ReadAllText(manager.Words):"";
         var message="操作已完成。";
         switch(action){
@@ -65,8 +72,9 @@ internal static class Desktop {
                 manager.Detect();
                 var options=manager.Testing?manager.Load():manager.ReadCurrent();
                 if(!manager.Installed&&!File.Exists(Path.Combine(manager.Root,Manager.Model)))options.Smart=false;
-                return new {ready=manager.Ready,current=manager.Current(),enhanced=manager.Enhanced,options,documents=manager.Documents(),
+                return new {ready=manager.Ready,current=manager.Current(),enhanced=manager.Enhanced,version=Manager.VersionText,olderEnhanced=manager.OlderEnhanced,options,documents=manager.Documents(),
                     hint=manager.RestartHint(),schedule=manager.ScheduleStatus(),words=Words(),
+                    smartStatus=manager.SmartStatus(),
                     log=File.Exists(manager.Log)?string.Join("\n",File.ReadLines(manager.Log).TakeLast(10).Reverse()):"",
                     backups=Directory.Exists(manager.Backups)?Directory.GetFiles(manager.Backups,"*.zip").Select(Path.GetFileName).OrderDescending().ToArray():Array.Empty<string>()};
             case "install":
@@ -94,6 +102,7 @@ internal static class Desktop {
                 }
                 try{manager.RetrySchedule();}catch(Exception error){message+="\n更新任务未配置："+error.Message;}
                 break;
+            case "forget":manager.ClearMiroChoices();message="已清除 Miro 纠错偏好，保留 Rime 学习词库和个人短语。";break;
             case "words":
                 var lines=data["words"]!.GetValue<string>().Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
                 if(lines.Any(line=>!Regex.IsMatch(line,@"^[^\t]+\t[a-z]+\t(10|100)$")))throw new InvalidDataException("请使用 Tab 分隔短语、拼音和权重。");

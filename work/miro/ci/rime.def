@@ -1,0 +1,3 @@
+LIBRARY rime.dll
+EXPORTS
+rime_get_api

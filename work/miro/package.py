@@ -2,6 +2,7 @@ from pathlib import Path
 import hashlib
 import json
 import zipfile
+import os
 import smart
 
 root = Path(__file__).resolve().parent
@@ -23,7 +24,25 @@ payload['original.json']=json.dumps({name:hashlib.sha256(data).hexdigest() for n
 payload['dict.yaml']=files['rime_ice.dict.yaml']
 for name in ['COPYING','miro_terms.txt','skin.json','pinyin.txt','native/WeaselServer.exe','native/weaselx64.dll']:
     payload[name]=(assets/Path(name).name).read_bytes()
-for name in ['miro.lua','miro_rank.lua']:
+if os.environ.get('MIRO_BUILT_WINDOW')=='1':
+    for name in ('WeaselServer.exe','weaselx64.dll'):
+        payload['native/'+name]=(root.parent/'weasel-0.17.4'/'output'/name).read_bytes()
+    model=root.parent.parent/'dist/miro15-models/v2'
+    runtime=root.parent/'guide-tools/onnxruntime'
+    payload['native/miro-lm/miro_lm.dll']=(root/'engine/target/release/miro_lm.dll').read_bytes()
+    for path,expected in [
+        (model/'rerank-6x256.ort','e036febfb8f7bdf941f1637be127ff539ea95b937a4c2a27f4c6ab897138fc6c'),
+        (model/'rerank-6x256.vocab.json','d7fb2e70de9f0c2c65b822a8fbf604655bfef6d0dcd8f1975d73f1cd5ea7f038'),
+        (model/'rerank-6x256.model.json','33e2b903a0d576730488864a007e67d518d8c7123572e6f4f77a80487fb5eda5'),
+        (runtime/'capi/onnxruntime.dll','443c0065fcdba17618ddef05050308f4b471893c5c7da0337d6957c9073ad8a7')]:
+        data=path.read_bytes()
+        if hashlib.sha256(data).hexdigest()!=expected: raise ValueError('Invalid dependency: '+path.name)
+        payload['native/miro-lm/'+path.name]=data
+    for name in ('LICENSE','ThirdPartyNotices.txt'):
+        payload['native/miro-lm/'+name]=(runtime/name).read_bytes()
+    payload['native/miro-lm/NOTICE.md']=(root.parent.parent/'docs/model-notice.md').read_bytes()
+    payload['native/miro-lm/Apache-2.0.txt']=(model/'Apache-2.0.txt').read_bytes()
+for name in ['miro.lua','miro_rank.lua','miro_assist.lua','miro_lattice.lua','miro_gc.lua','miro_next.lua','miro_memory.lua']:
     payload['lua/'+name]=(root/name).read_bytes()
 for name,data in {**files,**payload}.items():
     if '..' in Path(name).parts or Path(name).is_absolute() or any(token in name.lower() for token in ['.userdb','personal_','miro_words','ms_learned','miro_microsoft','custom_phrase.txt']):

@@ -14,9 +14,10 @@
     <NuGetAudit>false</NuGetAudit>
     <ApplicationIcon>miro.ico</ApplicationIcon>
     <AssemblyName>MiroPinyin</AssemblyName>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="UpdatePublicKey" Value="$(MIRO_UPDATE_PUBLIC_KEY)"/>
     <PackageReference Include="YamlDotNet" Version="16.3.0"/>
     <EmbeddedResource Include="pack.zip" LogicalName="pack.zip"/>
     <EmbeddedResource Include="resources/offline.zip" LogicalName="offline.zip"/>

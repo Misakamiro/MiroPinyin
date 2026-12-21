@@ -70,7 +70,7 @@ function appearance(){
       const line=row(title),picker=add('input','',line),opacity=add('input','',line);picker.type='color';picker.value=color(name).slice(0,7);Object.assign(opacity,{type:'range',min:0,max:255,value:parseInt(color(name).slice(-2),16),title:'不透明度'});
       picker.oninput=opacity.oninput=()=>write('weasel',`preset_color_schemes/${scheme}/${name}`,'0x'+Number(opacity.value).toString(16).padStart(2,'0')+reverseColor(picker.value.slice(1)))
     }
-  }else{toggle('Enhanced','增强候选窗','切换后请重启电脑。',native??state.enhanced,v=>native=v);
+  }else{toggle('Enhanced',state.olderEnhanced?'更新增强候选窗':'增强候选窗','在支持的输入框中点拼音改字，也可翻页、收藏和展开候选。安装或更新后需要重启电脑。',native??state.enhanced,v=>native=v);
     style('hover_type','鼠标悬停','semi_hilite',{none:'无',semi_hilite:'半高亮',hilite:'高亮'});style('preedit_type','拼音显示','composition',{composition:'输入编码',preview:'首选预览',preview_all:'全部预览'});
     for(const [key,label,initial] of [['inline_preedit','输入框内显示拼音',true],['paging_on_scroll','滚轮翻页',true],['click_to_capture','点击捕获候选窗',false],['enhanced_position','增强光标定位',false],['vertical_auto_reverse','竖排自动反转',false],['vertical_text_left_to_right','竖写从左到右',false],['vertical_text_with_wrap','竖写换行',false],['display_tray_icon','显示托盘图标',true],['ascii_tip_follow_cursor','英文状态提示跟随光标',false]])style(key,label,initial);
     style('candidate_abbreviate_length','长候选截断长度',0,null,0,200);
@@ -78,6 +78,11 @@ function appearance(){
   paint()
 }
 function inputSettings(){
+  add("h2","智能输入");
+  add("p",state.smartStatus||'智能模式在本机按拼音和前文排序。轻量模式使用基础拼音。');
+  toggle("Predict","下一词联想","智能模式下确认词语后显示常用搭配。数字选择，空格和继续输入会退出联想。",settings.Predict??true);
+  toggle("Remember","记住纠错选择","仅在本机保存短词、错拼和接受或跳过的次数。",settings.Remember??true);
+  btn(actions(),"清除纠错偏好",()=>message("清除纠错偏好","将清除 Miro 的纠错统计并重新部署，保留个人短语和 Rime 学习记录。",()=>run("forget")));
   add('h2','按键与标点');
   for(const key of ['Shift_L','Shift_R','Control_L','Control_R','Caps_Lock'])field('default','ascii_composer/switch_key/'+key,({Shift_L:'左 Shift',Shift_R:'右 Shift',Control_L:'左 Ctrl',Control_R:'右 Ctrl',Caps_Lock:'大写锁定'})[key],key.startsWith('Shift')?'commit_code':'noop',{noop:'不切换',commit_code:'提交编码',commit_text:'提交候选',inline_ascii:'临时英文',clear:'清空输入'});
   field('default','ascii_composer/good_old_caps_lock','保留大写锁定行为',true);

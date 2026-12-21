@@ -119,15 +119,22 @@ struct CandidateInfo {
 };
 
 struct Context {
+  unsigned miroRevision = 0;
+  std::vector<TextRange> miroMarks;
+  bool miroFallback = false;
   Context() {}
   void clear() {
+    miroRevision = 0;
+    miroMarks.clear();
+    miroFallback = false;
     preedit.clear();
     aux.clear();
     cinfo.clear();
   }
   bool empty() const { return preedit.empty() && aux.empty() && cinfo.empty(); }
   bool operator==(const Context& ctx) {
-    if (preedit == ctx.preedit && aux == ctx.aux && cinfo == ctx.cinfo)
+    if (miroRevision == ctx.miroRevision && miroFallback == ctx.miroFallback &&
+        preedit == ctx.preedit && aux == ctx.aux && cinfo == ctx.cinfo)
       return true;
     return false;
   }

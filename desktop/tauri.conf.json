@@ -1,6 +1,6 @@
 {
   "productName":"Miro 拼音",
-  "version":"1.4.0",
+  "version":"1.5.0",
   "identifier":"com.miro.pinyin",
   "build":{"frontendDist":"ui"},
   "app":{"withGlobalTauri":true,"windows":[{"title":"Miro 拼音","width":1030,"height":755,"minWidth":720,"minHeight":500,"center":true}],"security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"}},

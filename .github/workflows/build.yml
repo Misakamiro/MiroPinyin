@@ -10,7 +10,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 60
+    env:
+      MIRO_UPDATE_PUBLIC_KEY: ${{ vars.MIRO_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,8 +30,15 @@ jobs:
           rustup show active-toolchain
           npm install --no-save --ignore-scripts playwright-core@1.56.1
           node desktop/test-ui.cjs
-      - name: Package and verify installed configuration
-        run: ./work/miro/build.ps1
+      - name: Check versions and build native input components
+        shell: pwsh
+        run: |
+          $version=([xml](Get-Content work/miro/MiroPinyin.csproj -Raw)).Project.PropertyGroup.Version
+          if((Get-Content desktop/tauri.conf.json -Raw|ConvertFrom-Json).version -ne $version){throw 'UI version mismatch'}
+          if($env:GITHUB_REF_TYPE -eq 'tag' -and ($env:GITHUB_REF_NAME -cne "v$version" -or !$env:MIRO_UPDATE_PUBLIC_KEY)){throw 'Invalid release version or missing public key'}
+          ./work/miro/ci/native.ps1
+          ./work/miro/build.ps1 -RebuildWindow
+          ./work/miro/tests/manifest.ps1 -Destination (Resolve-Path dist)
       - uses: actions/upload-artifact@v4
         with:
           name: MiroPinyin-win-x64
@@ -40,17 +49,34 @@ jobs:
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: windows-2022
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: MiroPinyin-win-x64
+          path: dist
+      - name: Sign verified manifest
+        shell: pwsh
+        env:
+          MIRO_UPDATE_SIGNING_KEY: ${{ secrets.MIRO_UPDATE_SIGNING_KEY }}
+          MIRO_UPDATE_PUBLIC_KEY: ${{ vars.MIRO_UPDATE_PUBLIC_KEY }}
+        run: ./work/miro/ci/sign.ps1 -Tag $env:GITHUB_REF_NAME -Directory (Resolve-Path dist)
       - name: Publish verified release
+        shell: bash
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           sha256sum -c SHA256SUMS.txt
-          gh release create "$TAG" MiroPinyin.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --title "Miro 拼音 $TAG" --generate-notes
+          gh release create "$TAG" --draft --repo "$GITHUB_REPOSITORY" --verify-tag --title "Miro 拼音 $TAG" --generate-notes
+          gh release upload "$TAG" MiroPinyin.exe SHA256SUMS.txt release.json release.sig --repo "$GITHUB_REPOSITORY"
+          gh release download "$TAG" -D verify --repo "$GITHUB_REPOSITORY"
+          for f in MiroPinyin.exe SHA256SUMS.txt release.json release.sig; do cmp "$f" "verify/$f"; done
+          gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true

@@ -1,0 +1,276 @@
+use ort::{
+    session::Session,
+    value::{DynValue, Tensor},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    ffi::{c_char, CStr},
+    path::Path,
+    sync::Mutex,
+    time::Instant,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const RUNTIME_SHA: &str = "443c0065fcdba17618ddef05050308f4b471893c5c7da0337d6957c9073ad8a7";
+const VOCAB_SHA: &str = "d7fb2e70de9f0c2c65b822a8fbf604655bfef6d0dcd8f1975d73f1cd5ea7f038";
+const SMALL: &str = "e036febfb8f7bdf941f1637be127ff539ea95b937a4c2a27f4c6ab897138fc6c";
+const EARLY: &str = "ceeb3a8def8ed00277063146121fe1ce152eba34006c23844a1c0c0ed188bad4";
+const LARGE: &str = "827d9ecae4fdfb8ac06d15fbcef827705a55f72ea5e39c96f805f2f1350ee58f";
+
+pub fn verify(path: &Path, expected: &str) -> Result<()> {
+    let digest = Sha256::digest(std::fs::read(path)?);
+    if format!("{digest:x}") != expected {
+        return Err("file digest mismatch".into());
+    }
+    Ok(())
+}
+struct Cache {
+    states: [DynValue; 4],
+    prior: Vec<i64>,
+    paths: Vec<Vec<i64>>,
+}
+pub struct Model {
+    session: Session,
+    vocab: HashMap<char, i64>,
+    layers: i64,
+    heads: i64,
+    cache: Option<Cache>,
+}
+impl Model {
+    pub fn load(runtime: &Path, dir: &Path, kind: &str) -> Result<Self> {
+        let (stem, sha, layers, heads) = match kind {
+            "v1" => ("rerank-6x256", EARLY, 6, 4),
+            "v2" => ("rerank-6x256", SMALL, 6, 4),
+            "large" => ("rerank-8x448", LARGE, 8, 8),
+            _ => return Err("unknown model".into()),
+        };
+        let file = dir.join(format!("{stem}.ort"));
+        let tokens = dir.join(format!("{stem}.vocab.json"));
+        verify(&file, sha)?;
+        verify(&tokens, VOCAB_SHA)?;
+        verify(runtime, RUNTIME_SHA)?;
+        let data: serde_json::Value = serde_json::from_slice(&std::fs::read(tokens)?)?;
+        let vocab = data["tokens"]
+            .as_array()
+            .ok_or("missing tokens")?
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| {
+                let mut chars = v.as_str()?.chars();
+                let c = chars.next()?;
+                chars.next().is_none().then_some((c, i as i64))
+            })
+            .collect();
+        let env = ort::init_from(runtime)?
+            .with_name("Miro")
+            .with_telemetry(false)
+            .build()?;
+        let session = Session::builder(&env)?
+            .with_intra_threads(1)
+            .map_err(ort::Error::<()>::from)?
+            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+            .map_err(ort::Error::<()>::from)?
+            .commit_from_file(file)?;
+        Ok(Self {
+            session,
+            vocab,
+            layers,
+            heads,
+            cache: None,
+        })
+    }
+    pub fn clear(&mut self) {
+        self.cache = None;
+    }
+    fn empty(&self, prior: Vec<i64>) -> Result<Cache> {
+        let tensor =
+            |dims: Vec<i64>| Tensor::from_array((dims, Vec::<f32>::new())).map(|v| v.into_dyn());
+        let dim = if self.heads == 8 { 56 } else { 64 };
+        let shape = vec![self.layers, self.heads, 0, dim];
+        Ok(Cache {
+            states: [
+                tensor(shape.clone())?,
+                tensor(shape)?,
+                tensor(vec![0, dim * self.heads])?,
+                tensor(vec![0])?,
+            ],
+            prior,
+            paths: vec![],
+        })
+    }
+    pub fn score(&mut self, prior: &str, pool: &[&str]) -> Result<Vec<f32>> {
+        if !(2..=12).contains(&pool.len())
+            || pool.iter().any(|s| s.is_empty() || s.chars().count() > 32)
+        {
+            return Err("invalid candidate count or length".into());
+        }
+        let encode = |c: char| *self.vocab.get(&c).unwrap_or(&1);
+        let prior: Vec<_> = std::iter::once(2)
+            .chain(
+                prior
+                    .chars()
+                    .rev()
+                    .take(32)
+                    .map(encode)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev(),
+            )
+            .collect();
+        let bodies: Vec<Vec<i64>> = pool
+            .iter()
+            .map(|s| s.chars().map(encode).collect())
+            .collect();
+        let mut cache = match self.cache.take() {
+            Some(c) if c.prior == prior && c.paths.len() < 96 => c,
+            _ => self.empty(prior)?,
+        };
+        let root = cache.prior.len();
+        let old = if cache.paths.is_empty() {
+            0
+        } else {
+            root + cache.paths.len()
+        };
+        let width = bodies.iter().map(Vec::len).max().unwrap();
+        let mut ids = vec![0; pool.len() * width];
+        let mut parents = ids.clone();
+        let mut lengths = Vec::with_capacity(pool.len());
+        for (row, body) in bodies.iter().enumerate() {
+            lengths.push(body.len() as i64);
+            for (j, &id) in body.iter().enumerate() {
+                ids[row * width + j] = id;
+                let index = if j == 0 {
+                    root - 1
+                } else {
+                    let prefix = &body[..j];
+                    let pos = cache
+                        .paths
+                        .iter()
+                        .position(|p| p == prefix)
+                        .unwrap_or_else(|| {
+                            cache.paths.push(prefix.to_vec());
+                            cache.paths.len() - 1
+                        });
+                    root + pos
+                };
+                parents[row * width + j] = index as i64;
+            }
+        }
+        // Context is a chain. Each subsequent token sees only its own ancestors.
+        let total = root + cache.paths.len();
+        let mut visible = Vec::with_capacity((total - old) * total);
+        let mut positions = Vec::new();
+        let mut nodes = Vec::new();
+        for index in old..total {
+            if index < root {
+                nodes.push(cache.prior[index]);
+                positions.push(index as i64);
+                visible.extend((0..total).map(|i| i <= index));
+            } else {
+                let path = &cache.paths[index - root];
+                nodes.push(*path.last().unwrap());
+                positions.push((root + path.len() - 1) as i64);
+                visible.extend(std::iter::repeat_n(true, root));
+                visible.extend(
+                    cache
+                        .paths
+                        .iter()
+                        .map(|ancestor| path.starts_with(ancestor)),
+                );
+            }
+        }
+        let (n, b, w) = (nodes.len() as i64, pool.len() as i64, width as i64);
+        let [k, v, h, z] = cache.states;
+        let mut result = self.session.run(ort::inputs![
+            "cache_k"=>k,"cache_v"=>v,"cache_h"=>h,"cache_z"=>z,
+            "nodes"=>Tensor::from_array(([n],nodes))?,
+            "positions"=>Tensor::from_array(([n],positions))?,
+            "visible"=>Tensor::from_array(([n,total as i64],visible))?,
+            "candidates"=>Tensor::from_array(([b,w],ids))?,
+            "steps"=>Tensor::from_array(([b,w],parents))?,
+            "lengths"=>Tensor::from_array(([b],lengths))?
+        ])?;
+        let mut scores = result["scores"].try_extract_tensor::<f32>()?.1.to_vec();
+        for (s, body) in scores.iter_mut().zip(bodies.iter()) {
+            *s -= 9.9 * body.iter().filter(|&&i| i == 1).count() as f32 / body.len() as f32;
+        }
+        if scores.len() != pool.len() || !scores.iter().all(|s| s.is_finite()) {
+            return Err("invalid model output".into());
+        }
+        cache.states = [
+            result.remove("next_k").ok_or("no k")?,
+            result.remove("next_v").ok_or("no v")?,
+            result.remove("next_h").ok_or("no h")?,
+            result.remove("next_z").ok_or("no z")?,
+        ];
+        if !cache.paths.is_empty() {
+            self.cache = Some(cache);
+        }
+        Ok(scores)
+    }
+}
+
+pub fn winner(scores: &[f32]) -> usize {
+    let mut best = 0;
+    for i in 1..scores.len() {
+        if scores[i] > scores[0] + 0.85 && scores[i] > scores[best] + 0.08 {
+            best = i;
+        }
+    }
+    best
+}
+static SHARED: Mutex<Option<Model>> = Mutex::new(None);
+#[no_mangle]
+pub extern "C" fn miro_load() -> bool {
+    std::panic::catch_unwind(|| {
+        let Some(exe) = std::env::current_exe().ok() else {
+            return false;
+        };
+        let Some(parent) = exe.parent() else {
+            return false;
+        };
+        let dir = parent.join("miro-lm");
+        let Ok(mut slot) = SHARED.lock() else {
+            return false;
+        };
+        *slot = Model::load(&dir.join("onnxruntime.dll"), &dir, "v2").ok();
+        slot.is_some()
+    })
+    .unwrap_or(false)
+}
+#[no_mangle]
+pub extern "C" fn miro_clear() {
+    if let Ok(mut slot) = SHARED.lock() {
+        if let Some(m) = slot.as_mut() {
+            m.clear()
+        }
+    }
+}
+/// # Safety
+/// Both pointers must refer to valid NUL-terminated buffers for this call.
+#[no_mangle]
+pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -> usize {
+    if prior.is_null() || words.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let start = Instant::now();
+        let (Ok(prior), Ok(words)) = (
+            CStr::from_ptr(prior).to_str(),
+            CStr::from_ptr(words).to_str(),
+        ) else {
+            return 0;
+        };
+        let pool = words.split('|').take(12).collect::<Vec<_>>();
+        let Ok(mut slot) = SHARED.try_lock() else {
+            return 0;
+        };
+        let Some(m) = slot.as_mut() else { return 0 };
+        match m.score(prior, &pool) {
+            Ok(scores) if start.elapsed().as_micros() <= 1500 => winner(&scores),
+            _ => 0,
+        }
+    })
+    .unwrap_or(0)
+}

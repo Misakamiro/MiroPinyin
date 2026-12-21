@@ -395,6 +395,18 @@ LRESULT WeaselPanel::OnLeftClickedDown(UINT uMsg,
   point.y = GET_Y_LPARAM(lParam);
 
   miroToolDown = false;
+  if (_UICallback && m_ctx.miroRevision && miroLayout && miroRow.PtInRect(point)) {
+    BOOL trailing=FALSE, inside=FALSE;
+    DWRITE_HIT_TEST_METRICS hit = {};
+    if (SUCCEEDED(miroLayout->HitTestPoint(float(point.x-miroRow.left),
+          float(point.y-miroRow.top), &trailing, &inside, &hit)) && inside) {
+      size_t selection=0x80000000u | (m_ctx.miroRevision << 16) | hit.textPosition;
+      miroToolDown=true;
+      _UICallback(&selection,nullptr,nullptr,nullptr);
+      bHandled=TRUE;
+      return 0;
+    }
+  }
   if (m_layout && m_candidateCount && m_style.inline_preedit &&
       m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL &&
       COLORNOTTRANSPARENT(m_style.prevpage_color) &&
@@ -1138,6 +1150,29 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
       Refresh();
     }
     // end texts drawing
+    miroLayout.Reset();
+    if (m_ctx.miroRevision && (m_ctx.miroFallback || !m_layout->IsInlinePreedit())) {
+      miroRow = m_ctx.miroFallback ? auxrc : preeditrc;
+      const auto& text=m_ctx.preedit.str;
+      if (SUCCEEDED(pDWR->pDWFactory->CreateTextLayout(text.c_str(),(UINT32)text.size(),
+            pDWR->pPreeditTextFormat.Get(),float(miroRow.Width()),float(miroRow.Height()),
+            miroLayout.GetAddressOf()))) {
+        Gdiplus::Graphics graphics(memDC);
+        Gdiplus::Pen underline(GDPCOLOR_FROM_COLORREF(m_style.text_color),dpiScaleLayout);
+        underline.SetDashStyle(Gdiplus::DashStyleDot);
+        for (const auto& mark : m_ctx.miroMarks) {
+          DWRITE_HIT_TEST_METRICS boxes[8]={};
+          UINT32 count=0;
+          if (mark.end>mark.start && SUCCEEDED(miroLayout->HitTestTextRange(mark.start,mark.end-mark.start,
+                float(miroRow.left),float(miroRow.top),boxes,8,&count))) {
+            for (UINT32 i=0;i<count;i++) {
+              auto& b=boxes[i];
+              graphics.DrawLine(&underline,b.left,b.top+b.height-1,b.left+b.width,b.top+b.height-1);
+            }
+          }
+        }
+      }
+    }
     if (m_style.inline_preedit && m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL &&
         m_candidateCount && COLORNOTTRANSPARENT(m_style.prevpage_color) &&
         COLORNOTTRANSPARENT(m_style.nextpage_color)) {
