@@ -42,7 +42,9 @@ if($RebuildWindow){
 }
 python -X utf8 "$PSScriptRoot/package.py"
 if($LASTEXITCODE){throw 'Resource generation failed'}
-dotnet publish "$PSScriptRoot/MiroPinyin.csproj" -c Release -o $base -r win-x64 --self-contained true -v:minimal
+$stable=$env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$'
+if($stable -and (!$RebuildWindow -or !$env:MIRO_UPDATE_PUBLIC_KEY)){throw 'Stable builds require native components and a release key'}
+dotnet publish "$PSScriptRoot/MiroPinyin.csproj" -c Release -o $base -r win-x64 --self-contained true "-p:MiroStable=$stable" -v:minimal
 if($LASTEXITCODE){throw 'Publish failed'}
 $sandbox=New-Item -Type Directory -Path ([IO.Path]::Combine([IO.Path]::GetTempPath(),[guid]::NewGuid().ToString()))
 Copy-Item -LiteralPath "$base/MiroPinyin.exe" -Destination $sandbox.FullName

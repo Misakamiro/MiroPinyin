@@ -72,7 +72,7 @@ internal static class Desktop {
                 manager.Detect();
                 var options=manager.Testing?manager.Load():manager.ReadCurrent();
                 if(!manager.Installed&&!File.Exists(Path.Combine(manager.Root,Manager.Model)))options.Smart=false;
-                return new {ready=manager.Ready,current=manager.Current(),enhanced=manager.Enhanced,version=Manager.VersionText,olderEnhanced=manager.OlderEnhanced,options,documents=manager.Documents(),
+                return new {ready=manager.Ready,current=manager.Current(),enhanced=manager.Enhanced,version=Manager.DisplayVersion,olderEnhanced=manager.OlderEnhanced,options,documents=manager.Documents(),
                     hint=manager.RestartHint(),schedule=manager.ScheduleStatus(),words=Words(),
                     smartStatus=manager.SmartStatus(),
                     log=File.Exists(manager.Log)?string.Join("\n",File.ReadLines(manager.Log).TakeLast(10).Reverse()):"",

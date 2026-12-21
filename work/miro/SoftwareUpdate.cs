@@ -14,6 +14,13 @@ public sealed partial class Manager {
     const long MaxAsset=512L*1024*1024;
     static readonly string[] ManagedScripts=["miro","miro_next","miro_memory","miro_rank","miro_assist","miro_lattice","miro_gc"];
     internal static string VersionText=>typeof(Manager).Assembly.GetName().Version!.ToString(3);
+    static readonly bool Preview=typeof(Manager).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .Any(x=>x.Key=="ReleaseChannel"&&x.Value=="preview");
+    internal static string DisplayVersion=>Preview?VersionText+" 测试版":VersionText;
+    static bool CanUpgrade(string version,bool preview){
+        int cmp=ParseVersion(version).CompareTo(ParseVersion(VersionText));
+        return cmp>0 || (cmp==0&&preview);
+    }
     static string? PublicKey=>typeof(Manager).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(x=>x.Key=="UpdatePublicKey")?.Value;
     record Manifest(string Project,string Version,string Asset,long Size,string Sha256);
     record Release(Manifest File,byte[] Body,byte[] Signature);
@@ -38,7 +45,7 @@ public sealed partial class Manager {
         if(verifier.KeySize!=256||!verifier.VerifyData(body,signature,HashAlgorithmName.SHA256))throw new InvalidDataException("发布签名不正确，已停止更新。");
         var m=JsonSerializer.Deserialize<Manifest>(body);
         if(m==null||m.Project!=Project||m.Asset!=Asset||"v"+m.Version!=tag||m.Size is <=0 or > MaxAsset||
-           !Regex.IsMatch(m.Sha256??"",@"\A[0-9a-fA-F]{64}\z")||ParseVersion(m.Version)<=ParseVersion(VersionText))
+           !Regex.IsMatch(m.Sha256??"",@"\A[0-9a-fA-F]{64}\z")||!CanUpgrade(m.Version,Preview))
             throw new InvalidDataException("更新清单不匹配或不是较新版本。");
         return m;
     }
@@ -64,7 +71,7 @@ public sealed partial class Manager {
         var json=doc.RootElement;
         var tag=json.GetProperty("tag_name").GetString()??"";
         if(json.GetProperty("draft").GetBoolean()||json.GetProperty("prerelease").GetBoolean()||!tag.StartsWith('v'))return new {message="暂未找到可用的正式版。"};
-        if(ParseVersion(tag[1..])<=ParseVersion(VersionText))return new {message="当前已是最新版本。"};
+        if(!CanUpgrade(tag[1..],Preview))return new {message="当前已是最新版本。"};
         var body=await SmallFile(DownloadUrl(tag[1..],"release.json"),4096,token);
         var sig=await SmallFile(DownloadUrl(tag[1..],"release.sig"),128,token);
         var manifest=VerifyManifest(body,sig,tag,PublicKey);
@@ -203,7 +210,7 @@ public sealed partial class Manager {
         try{CleanUpdate(dir);}catch(IOException){}
     }
     internal static int VerifyUpgrade(string[] args) {
-        if(args.Length!=2||args[1]!=VersionText)return 2;
+        if(args.Length!=2||args[1]!=VersionText||Preview)return 2;
         var manager=new Manager();
         using var zip=Resource();
         if(zip.GetEntry("lua/miro_lattice.lua")==null||typeof(Manager).Assembly.GetManifestResourceInfo("MiroUI.exe")==null)return 3;
@@ -237,12 +244,22 @@ public sealed partial class Manager {
         var requested=Environment.GetEnvironmentVariable("MIRO_UPDATE_PUBLIC_KEY");
         if(!string.IsNullOrEmpty(requested)&&requested!=PublicKey)throw new InvalidDataException("Missing public key in EXE");
         using var signing=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        if(!CanUpgrade(VersionText,true)||CanUpgrade(VersionText,false)||
+           CanUpgrade("0.0.1",true)||CanUpgrade("0.0.1",false)||!CanUpgrade("99.1.3",false))
+            throw new InvalidDataException("Incorrect preview/stable update ordering");
         var pub=Convert.ToBase64String(signing.ExportSubjectPublicKeyInfo());
         var next=Path.Combine(dir,"next.test");File.WriteAllText(next,"new");
         var manifest=new Manifest(Project,"99.1.3",Asset,3,Hash(next));
         var bytes=JsonSerializer.SerializeToUtf8Bytes(manifest);
         var signature=signing.SignData(bytes,HashAlgorithmName.SHA256);
         VerifyManifest(bytes,signature,"v99.1.3",pub);
+        var same=JsonSerializer.SerializeToUtf8Bytes(manifest with {Version=VersionText});
+        var sameSignature=signing.SignData(same,HashAlgorithmName.SHA256);
+        if(Preview)VerifyManifest(same,sameSignature,"v"+VersionText,pub);
+        else{
+            try{VerifyManifest(same,sameSignature,"v"+VersionText,pub);throw new Exception("stable reinstall accepted");}
+            catch(InvalidDataException){}
+        }
         var downgrade=JsonSerializer.SerializeToUtf8Bytes(manifest with {Version="0.1.0"});
         try{
             VerifyManifest(downgrade,signing.SignData(downgrade,HashAlgorithmName.SHA256),"v0.1.0",pub);

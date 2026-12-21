@@ -18,6 +18,8 @@
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="UpdatePublicKey" Value="$(MIRO_UPDATE_PUBLIC_KEY)"/>
+    <AssemblyMetadata Include="ReleaseChannel" Value="stable" Condition="'$(MiroStable)' == 'true'"/>
+    <AssemblyMetadata Include="ReleaseChannel" Value="preview" Condition="'$(MiroStable)' != 'true'"/>
     <PackageReference Include="YamlDotNet" Version="16.3.0"/>
     <EmbeddedResource Include="pack.zip" LogicalName="pack.zip"/>
     <EmbeddedResource Include="resources/offline.zip" LogicalName="offline.zip"/>
