@@ -18,13 +18,21 @@ if($BuildOnly){
 foreach($folder in @($deps,"$src/lib64","$src/librime/include","$src/output")){
     [void][IO.Directory]::CreateDirectory($folder)
 }
-function Fetch-Checked($url,$file,$digest){
+function Fetch-Checked($url,$file,$digest,$fallback=$null){
     Write-Host "Checking $file"
-    if(!(Test-Path -LiteralPath $file)){Invoke-WebRequest -Uri $url -OutFile $file -TimeoutSec 120}
+    if(!(Test-Path -LiteralPath $file)){
+        try{
+            Invoke-WebRequest -Uri $url -OutFile $file -TimeoutSec 120 -MaximumRetryCount 2 -RetryIntervalSec 5
+        }catch{
+            if(!$fallback){throw}
+            Write-Host 'Retrying the same pinned file via GitHub Contents API'
+            Invoke-WebRequest -Uri $fallback -Headers @{Accept='application/vnd.github.raw+json'} -OutFile $file -TimeoutSec 30
+        }
+    }
     if((Get-FileHash -LiteralPath $file).Hash -ne $digest){throw "Checksum mismatch: $file"}
 }
 Fetch-Checked 'https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.bz2' "$deps/boost.tar.bz2" '1bed88e40401b2cb7a1f76d4bab499e352fa4d0c5f31c0dbae64e24d34d7513b'
-Fetch-Checked 'https://raw.githubusercontent.com/rime/librime/1.13.1/src/rime_api.h' "$src/librime/include/rime_api.h" '6eb5629162c44761e7b878f1b122f464de5c8685bd3cd5ac1e8519badc6d6424'
+Fetch-Checked 'https://raw.githubusercontent.com/rime/librime/1.13.1/src/rime_api.h' "$src/librime/include/rime_api.h" '6eb5629162c44761e7b878f1b122f464de5c8685bd3cd5ac1e8519badc6d6424' 'https://api.github.com/repos/rime/librime/contents/src/rime_api.h?ref=1.13.1'
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $lib=Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/lib.exe" | Sort-Object FullName -Descending | Select-Object -First 1
 if(!$lib){throw 'x64 lib.exe missing'}
