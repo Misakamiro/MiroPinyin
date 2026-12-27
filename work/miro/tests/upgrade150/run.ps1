@@ -1,5 +1,6 @@
 # This integration test modifies only a fresh GitHub-hosted Windows runner.
 $ErrorActionPreference='Stop'
+trap { Write-Output $_.ScriptStackTrace; break }
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
    $env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REPOSITORY -ne 'Misakamiro/MiroPinyin' -or
    $env:GITHUB_REF -cne 'refs/heads/test/windows-v150-to-independent-20261227' -or
@@ -41,7 +42,7 @@ git clone --depth 1 --branch v1.5.0 --quiet https://github.com/Misakamiro/MiroPi
 if($LASTEXITCODE -or (git -C $old rev-parse HEAD) -ne '0778bfd38e12920716353c6061441b1fe78cc175'){throw 'Expected original v1.5.0 source'}
 $updater=(Get-FileHash "$old/work/miro/SoftwareUpdate.cs").Hash
 # Both children use a fresh test key. Never use the production signing key.
-$signer=[Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve]::NamedCurves.nistP256)
+$signer=[Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
 $env:MIRO_UPDATE_PUBLIC_KEY=[Convert]::ToBase64String($signer.ExportSubjectPublicKeyInfo())
 $source=Join-Path $old 'work/miro'
 $proj=Join-Path $source 'MiroPinyin.csproj'
@@ -103,19 +104,31 @@ try{
 }finally{
     if(Test-Path "$env:RUNNER_TEMP/old-client.log"){Get-Content "$env:RUNNER_TEMP/old-client.log"}
 }
+function Show-DrillFailure {
+    # Report only dialogs of this simulation, never enumerate unrelated windows.
+    $apps=Get-Process MiroPinyin,MiroServer,helper,MiroDeployer -ErrorAction SilentlyContinue
+    $apps|Select-Object ProcessName,Id,MainWindowTitle|Format-Table
+    Write-Output "Activation record present: $(Test-Path "$home16/activation.json"); registered: $(Test-Path $key)"
+    try{
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        foreach($app in $apps){
+            if(!$app.MainWindowHandle -or ($app.Path -ne $running -and $app.ProcessName -ne 'helper')){continue}
+            $window=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+            $filter=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Text)
+            $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$filter)|Select-Object -First 5|ForEach-Object {$_.Current.Name}
+        }
+    }catch{Write-Output 'Diagnostics unavailable'}
+}
 $limit=(Get-Date).AddMinutes(4)
 do{
     Start-Sleep -Seconds 2
     $done=Test-Path "$home16/updates.log"
     if($done){break}
 }while((Get-Date) -lt $limit)
+if(!$done){Show-DrillFailure}
 if((Get-FileHash $running).Hash -ne $target -or (Get-FileHash $legacyCopy).Hash -ne $target){throw 'Helper did not replace both copies'}
 Write-Output 'PASS helper replaced primary and scheduled program with the verified executable'
-if(!$done){
-    Get-Process MiroPinyin,MiroServer,helper,MiroDeployer -ErrorAction SilentlyContinue |Select-Object ProcessName,Id,MainWindowTitle|Format-Table
-    Write-Output "Activation record present: $(Test-Path "$home16/activation.json"); registered: $(Test-Path $key)"
-    throw 'No automatic migration after --updated'
-}
+if(!$done){throw 'No automatic migration after --updated'}
 Get-Content "$home16/updates.log" -Tail 6
 if((Get-ItemProperty $key).Active -ne $id -or (Test-Path "$home16/activation.json") -or (Get-FileHash "$bin/MiroPinyin.exe").Hash -ne $target){throw 'Activation did not commit'}
 foreach($arch in 'x86','x64'){
