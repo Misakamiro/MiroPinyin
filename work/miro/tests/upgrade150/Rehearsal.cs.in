@@ -1,0 +1,52 @@
+// Compiled only in the runner's temporary v1.5.0 checkout. The stock
+// SoftwareUpdate.cs, helper and validation routines remain unchanged.
+using System.IO;
+using System.Net.Http;
+using System.Text.Json;
+
+namespace Miro;
+
+internal sealed class RehearsalTransport : DelegatingHandler {
+    internal RehearsalTransport() : base(new HttpClientHandler { UseProxy=false, AllowAutoRedirect=false }) {}
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message,CancellationToken token) {
+        var uri=message.RequestUri!;
+        if(uri.Scheme!="https" || !(
+           uri.Host=="api.github.com" && uri.AbsolutePath=="/repos/Misakamiro/MiroPinyin/releases/latest" ||
+           uri.Host=="github.com" && uri.AbsolutePath.StartsWith("/Misakamiro/MiroPinyin/releases/download/v1.6.0/",StringComparison.Ordinal)))
+            throw new InvalidDataException("Unexpected update URL");
+        var port=int.Parse(Environment.GetEnvironmentVariable("MIRO_FEED_PORT")!);
+        message.RequestUri=new Uri($"http://127.0.0.1:{port}{uri.AbsolutePath}");
+        return base.SendAsync(message,token);
+    }
+}
+
+internal static class Rehearsal {
+    [STAThread] public static int Main(string[] args) {
+        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true")return 31;
+        if(args.FirstOrDefault()=="--replace-software")return Program.Main(args);
+        if(args.Length!=1||args[0]!="--exercise")return 32;
+        var log=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,"old-client.log");
+        try{
+            using var mutex=new Mutex(true,@"Local\MiroPinyin.Manager",out bool own);
+            if(!own||Manager.DisplayVersion!="1.5.0")throw new Exception("Invalid legacy test client");
+            var manager=new Manager();
+            JsonElement Run(string action){
+                var result=JsonSerializer.SerializeToElement(manager.Software(action));
+                while(result.TryGetProperty("busy",out var busy)&&busy.GetBoolean()){
+                    Thread.Sleep(75);
+                    result=JsonSerializer.SerializeToElement(manager.Software("progress"));
+                }
+                File.AppendAllText(log,$"Completed {action}\n");
+                return result;
+            }
+            var check=Run("check");
+            if(!check.GetProperty("available").GetBoolean()||check.GetProperty("version").GetString()!="1.6.0")
+                throw new Exception("Expected a 1.6.0 offer");
+            if(manager.ExitForUpdate||!Run("install").GetProperty("restart").GetBoolean())
+                throw new Exception("Incorrect staging result");
+            if(manager.ExitForUpdate||!Run("restart").GetProperty("ok").GetBoolean()||!manager.ExitForUpdate)
+                throw new Exception("Helper was not launched");
+            return 0;
+        }catch(Exception e){ File.AppendAllText(log,e.ToString());return 33; }
+    }
+}

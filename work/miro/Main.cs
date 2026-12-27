@@ -55,7 +55,7 @@ partial class MainWindow:Window {
         var bottom=new Border{Child=footer,BorderBrush=line,BorderThickness=new Thickness(0,1,0,0)};DockPanel.SetDock(bottom,Dock.Bottom);main.Children.Add(bottom);
         body.Margin=new Thickness(30,26,30,24);scroll.Content=body;main.Children.Add(scroll);
         m.Status=t=>Dispatcher.InvokeAsync(()=>status.Text=t);
-        status.Text=m.Ready?"小狼毫已检测到  ·  "+Path.GetFileName(m.Bin):"未检测到小狼毫，需先安装输入法。";
+        status.Text=m.Ready?"小狼毫已检测到  ·  "+Path.GetFileName(m.Bin):"尚未安装 Miro 拼音。";
         nav.SelectionChanged+=(_,_)=>Page();nav.SelectedIndex=0;
         saved=Signature();
         Closing+=(_,e)=>e.Cancel=busy || (saved!=Signature()&&!Ask("还有设置没应用。放弃这些修改并关闭吗？"));
@@ -119,8 +119,7 @@ partial class MainWindow:Window {
         switch(i){
         case 0:
             if(m.Ready){H(m.Current());Info(m.ScheduleStatus());}
-            Info(m.Ready?"已检测到 "+Path.GetFileName(m.Bin)+"。选择需要的组件，应用前会自动备份。":"小狼毫是中文输入引擎。安装官方版后，点「重新检测」。");
-            if(!m.Ready)Actions(Btn("获取小狼毫 0.17.4",()=>{Manager.Open("https://github.com/rime/weasel/releases/tag/0.17.4");return Task.CompletedTask;},true),Btn("重新检测",()=>{m.Detect();Page();return Task.CompletedTask;}));
+            Info(m.Ready?"已检测到 "+Path.GetFileName(m.Bin)+"。选择需要的组件，应用前会自动备份。":"请从设置中心安装 Miro 拼音。");
             H("快速选择");
             Actions(Btn("推荐安装",()=>{o=new();Page();return Task.CompletedTask;},true),
                 Btn("轻量安装",()=>{o=new(){Smart=false};Page();return Task.CompletedTask;}),
@@ -128,8 +127,7 @@ partial class MainWindow:Window {
                 Btn("选择词库",()=>{nav.SelectedIndex=1;return Task.CompletedTask;}));
             Toggle("中文拼音和词库","可以打完整拼音，也能用 nh 打出「你好」。不勾选时跳过拼音和词库设置。",o.Ice,v=>o.Ice=v);
             Toggle("智能模式","优先匹配打完的拼音，再参考语境和选词习惯。新版增强候选框还能参考同一输入框刚打出的文字。首次下载约 366 MiB，关闭后使用轻量模式。",o.Smart,v=>o.Smart=v);
-            Toggle("微软风格外观","只改变选字框的颜色、字体和间距。要用鼠标翻页和收藏，请开启下面的增强候选框。",o.Skin,v=>o.Skin=v);
-            Toggle(m.OlderEnhanced?"更新增强候选框":"增强候选框","支持翻页、收藏、展开和游戏定位。安装或更新需要管理员权限，完成后请重启电脑。",wantNative??m.Enhanced,v=>wantNative=v);
+            Toggle("微软风格外观","只改变选字框的颜色、字体和间距。支持翻页和收藏。",o.Skin,v=>o.Skin=v);
             Toggle("迁移本机微软拼音词汇","只读取本机个人词库；保留微软原文件，不上传输入记录。",o.Import,v=>o.Import=v);
             Toggle("词库自动更新","默认每周检查雾凇公共词表，空闲时下载并部署。",o.Days>0,v=>o.Days=v?7:0);
             Info("内置基础词库及专业词组。拼音转换、纠错和候选排序均在本机完成。");
@@ -176,14 +174,8 @@ partial class MainWindow:Window {
             Range("字号",o.Font,9,20,v=>{o.Font=v;Draw();});
             Range("候选间距",o.Gap,14,46,v=>{o.Gap=v;Draw();});
             Range("外框圆角",o.Radius,0,16,v=>{o.Radius=v;Draw();});
-            bool enhanced=m.Enhanced;
             H(m.WindowState());
-            Info("箭头翻页，心形收藏当前词，下拉箭头把本页排成多行。仅支持官方 0.17.4 的 64 位应用。");
-            Info("切换前请先切到微软拼音。安装或更新增强候选框后，请保存工作并重启电脑。");
-            Actions(Btn(enhanced?"恢复原版候选框":"安装或修复增强候选框",async()=>{if(Ask("将备份并切换小狼毫的服务和 64 位输入组件，需要管理员权限。继续吗？")){
-                await Task.Run(()=>m.SwitchNative(enhanced));wantNative=null;Page();
-                MessageBox.Show(this,enhanced?"已恢复原版候选框。请重新打开需要打字的应用。":Manager.RestartText,enhanced?"切换成功":"需要重启电脑",MessageBoxButton.OK,MessageBoxImage.Information);
-            }}));
+            Info("增强候选框随 Miro 一起安装和更新。");
             break;
         case 3:
             Toggle("中英文混输增强","输入 cpudiaodu、githubcangku 等编码，直接得到中英组合词。",o.Mixed,v=>o.Mixed=v);
@@ -221,13 +213,13 @@ partial class MainWindow:Window {
             if(Directory.Exists(m.Backups))foreach(var f in Directory.GetFiles(m.Backups,"*.zip").OrderDescending()){
                 Actions(Btn("恢复 "+Path.GetFileNameWithoutExtension(f),async()=>{if(Ask("恢复这份配置？当前状态将先备份。")){await Task.Run(()=>m.Restore(f));o=m.Load();Page();}}));
             }
-            H("停止管理");Info("恢复首次应用前的配置并移除自动任务。原生增强版需先在候选窗口页恢复，个人学习记录保留。");
+            H("停止管理");Info("恢复首次应用前的配置并移除自动任务。个人学习记录保留。");
             Actions(Btn("恢复初始配置",async()=>{if(Ask("确定恢复并停止自动更新？")){await Task.Run(m.Unmanage);o=m.Load();Page();}}));
             break;
         case 7:
-            Info(Title+" · Windows x64\n已内置基础词库。首次下载小狼毫或语言模型需要联网。");
-            H("首次使用");Info("先安装小狼毫，再选择推荐或轻量方案并应用。按 Win + 空格切换至小狼毫，按 F4 选择雾凇拼音。");
-            H("开源组件");Info("小狼毫 0.17.4、雾凇拼音及 Rose 拼音索引：GPL-3.0。Miro 管理程序与修改源码随源码包分发。万象语言模型按需从原项目下载。");
+            Info(Title+" · Windows x64\n已内置基础词库。首次下载语言模型需要联网。");
+            H("首次使用");Info("先安装 Miro 拼音，再选择推荐或轻量方案并应用。按 Win + 空格切换至 Miro 拼音，按 F4 选择雾凇拼音。");
+            H("开源组件");Info("小狼毫 0.18.0、雾凇拼音及 Rose 拼音索引：GPL-3.0。Miro 管理程序与修改源码随源码包分发。万象语言模型按需从原项目下载。");
             Actions(Btn("小狼毫",()=>{Manager.Open("https://github.com/rime/weasel");return Task.CompletedTask;}),Btn("雾凇",()=>{Manager.Open("https://github.com/iDvel/rime-ice");return Task.CompletedTask;}),Btn("万象模型",()=>{Manager.Open("https://github.com/amzxyz/RIME-LMDG");return Task.CompletedTask;}));
             break;
         }
@@ -247,12 +239,18 @@ static class Program {
     [STAThread] public static int Main(string[] args){
         var arg=args.FirstOrDefault();
         try{
-            if(arg is "--native" or "--original")return Manager.Native(arg=="--original");
-            if(arg=="--replace-software")return Manager.ReplaceSoftware(args);
+            if(arg=="--register-runtime"||arg=="--revert-runtime")return Manager.RegisterRuntime(arg=="--revert-runtime");
+            if(arg=="--disable-shared"||arg=="--restore-shared")return Manager.SharedStartup(arg=="--restore-shared");
+            if(arg is "--disable-legacy-task" or "--restore-legacy-task")return Manager.ElevatedLegacyTask(args);
             if(arg=="--verify-software")return Manager.VerifyUpgrade(args);
-            if(arg=="--updated"){Manager.FinishUpdate(args);arg=null;}
+            bool legacy=arg=="--updated",approved=arg=="--apply-release";
+            if(legacy){legacy=Manager.FinishUpdate(args);arg=null;}
+            if(approved){
+                if(args.Length!=2||!int.TryParse(args[1],out var parentId))return 2;
+                try{using var parent=Process.GetProcessById(parentId);if(!parent.WaitForExit(30000))return 3;}
+                catch(ArgumentException){}
+            }
             if(arg=="--test"){
-                if(Manager.RestartVerified(500,500,true)||Manager.RestartVerified(500,800,false)||!Manager.RestartVerified(500,800,true))throw new Exception("restart check failed");
                 var dir=Directory.CreateTempSubdirectory("Miro-Test-").FullName;
                 var test=new Manager(dir);var opt=new Options{Smart=false};
                 Manager.TestSoftware(dir);
@@ -310,26 +308,37 @@ static class Program {
             using var mutex=new Mutex(true,@"Local\MiroPinyin.Manager",out var own);
             if(!own)return 0;
             var m=new Manager();
-            if(arg=="--update"){
-                try{m.Auto().GetAwaiter().GetResult();return 0;}catch(Exception ex){m.Note("自动更新失败："+ex.Message);return 1;}
+            if(arg is "--update" or "--check-background"){
+                if(m.HasPendingActivation||!m.Ready||!Manager.Self.Equals(m.Stable,StringComparison.OrdinalIgnoreCase))return 0;
+                try{
+                    if(arg=="--update")m.Auto().GetAwaiter().GetResult();
+                    else if(m.BackgroundCheck().GetAwaiter().GetResult() is string version){
+                        mutex.ReleaseMutex();
+                        Manager.NotifyReady(version);
+                    }
+                    return 0;
+                }catch(Exception ex){m.Note("后台检查失败。"+ex.Message);return 1;}
             }
-            if(arg=="--schedule"){
-                if(!m.Installed){
-                    if(!m.Ready||!File.Exists(Path.Combine(m.Root,"rime_ice.schema.yaml")))return 3;
-                    Directory.CreateDirectory(m.Home);
-                    var snap=m.Backup();
-                    File.Copy(snap,Path.Combine(m.Home,"original.zip"),false);
-                    File.WriteAllText(m.State,System.Text.Json.JsonSerializer.Serialize(new Options()));
-                }
-                m.Schedule(m.Load().Days);return 0;
+            if(approved){
+                if(!m.ApprovedPackage())return 2;
+                if(!m.TryAcceptUpdate())return 0;
+                arg=null;
             }
-            if(arg==null)return Desktop.Run(m);
+            if(arg=="--updates"){m.ShowUpdates=true;arg=null;}
+            if(arg==null){
+                m.LegacyUpgrade=legacy;
+                if(m.HasPendingActivation)m.RecoverActivation();
+                if(m.RedirectToInstalled(mutex))return 0;
+                if(legacy&&!Manager.Preview&&m.NeedsInstall)m.TryAcceptUpdate();
+                return Desktop.Run(m);
+            }
+            if(arg!="--render")return 2;
             var app=new Application();
             var window=new MainWindow(m);
             if(arg=="--render"){window.Render(Environment.CurrentDirectory);return 0;}
             return app.Run(window);
         }catch(Exception e){
-            if(arg==null)MessageBox.Show(e.Message,"Miro 拼音");
+            if(arg==null||arg=="--apply-release")MessageBox.Show(e.Message,"Miro 拼音");
             else if(arg is "--test" or "--render" or "--schedule")File.WriteAllText("failure.txt",e.ToString());
             return 1;
         }

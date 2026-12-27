@@ -451,6 +451,32 @@ local function translate(env,code)
     break
   end
 end
+-- Ask the existing Rime translator about one ambiguous two-character word.
+-- The preceding text must survive the joint reading exactly. Only reorder
+-- complete alternatives already on the page, never rewrite committed text.
+function M.bridge(env,raw,prior,confirmed,seen,first)
+  if env.unsupported or not env.offsets or #raw<4 or #raw>12 or first._end~=#raw or #first.text~=6 or confirmed=='' then return end
+  local spelling,left=confirmed:match('^([a-z]+):([^|]+)|')
+  if not left or #left<6 or prior:sub(-#left)~=left or #spelling+#raw>28 then return end
+  local exact=lookup(env,raw,6)
+  local current,other=nil,0
+  for _,hit in ipairs(exact) do
+    local word,weight=hit[1],hit[2]
+    if word==first.text then current=current or weight
+    elseif #word==6 and seen[word] and seen[word].type~='completion' and word:sub(1,3)~=first.text:sub(1,3) then
+      other=math.max(other,weight)
+    end
+  end
+  if not current or other*4<current or (keyStart and os.clock()-keyStart>0.002) then return end
+  local ok,full=pcall(translate,env,spelling..raw)
+  if not ok then env.unsupported=true return end
+  if not full or full:sub(1,#left)~=left then return end
+  local word=full:sub(#left+1)
+  if not seen[word] or seen[word].type=='completion' or #word~=6 or word:sub(1,3)==first.text:sub(1,3) then return end
+  for _,hit in ipairs(exact) do
+    if hit[1]==word and hit[2]*4>=current then return word end
+  end
+end
 function M.sentence(env,raw,first)
   if env.prefixRaw~=raw or not env.graph or env.unsupported or #raw<13 then return end
   local paths=env.graph[#raw]
@@ -551,6 +577,13 @@ function M.search(env,raw,first,prior,started)
   local choices,used={},{}
   local left,right=bounds(env,raw)
   local guarded
+  -- A single bad key can expand a common two-character word into a
+  -- sentence of initials. Keep valid spellings and unfinished tails intact.
+  local function shortRepair(word,weight)
+    return state and state.broken and not state.valid and #raw>=6 and #raw<=12 and
+      #word==6 and weight>=3000 and (not full or #first.text>#word) and
+      (not full or kind=="sentence") and not (first.preedit or ""):match(" [a-z]$")
+  end
   local function examine(key,a,b,lo,hi)
     if #key<5 or os.clock()>deadline then return end
     local existing=a and span(first.text,a,b) or first.text
@@ -563,7 +596,7 @@ function M.search(env,raw,first,prior,started)
         for _,c in utf8.codes(v.word) do if existing:find(utf8.char(c),1,true) then hits=hits+1 end end
         local size=utf8.len(v.word)
         local same=not a or b-a+1==size
-        local certain=hits>=2 and same and v.cost<=1 and #key>=8 and v.weight>=500
+        local certain=not a and shortRepair(v.word,v.weight) or hits>=2 and same and v.cost<=1 and #key>=8 and v.weight>=500
         if from and to<#raw and #key>=6 and v.weight>=2500 then
           if guarded==nil then guarded=protected(first,raw) end
           if not guarded and (not full or hits>0 or v.cost<=1) then certain=true end
@@ -592,7 +625,7 @@ function M.search(env,raw,first,prior,started)
           if word and #word>=6 and word~=first.text and not used[word..":0"] and tonumber(n)>120 then
             used[word..":0"]=true
             choices[#choices+1]={text=word,word=word,lo=0,hi=#raw,score=math.log(tonumber(n)+1)*0.56,
-              strong=a==b and not full and tonumber(n)>3000}
+              strong=shortRepair(word,tonumber(n)) or a==b and not full and tonumber(n)>3000}
           end
         end
       end

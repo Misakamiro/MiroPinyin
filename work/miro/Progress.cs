@@ -5,9 +5,8 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 namespace Miro;
 partial class MainWindow {
-    bool? wantNative;
     string saved="";
-    string Signature()=>JsonSerializer.Serialize(o)+wantNative;
+    string Signature()=>JsonSerializer.Serialize(o);
     async Task RunOperation(string kind){
         using var cancel=new CancellationTokenSource();
         m.Cancel=cancel.Token;
@@ -19,7 +18,7 @@ partial class MainWindow {
         var panel=new StackPanel{Margin=new Thickness(26)};
         foreach(var e in new UIElement[]{stage,detail,bar,elapsed,stop})panel.Children.Add(e);
         var dialog=new Window{Owner=this,Title="Miro 拼音",Width=475,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize,Content=panel,Background=surface,ShowInTaskbar=false,FontFamily=FontFamily,FontSize=14};
-        bool done=false,retry=false,commit=false,reboot=false;
+        bool done=false,retry=false,commit=false;
         dialog.Closing+=(_,e)=>e.Cancel=!done;
         stop.Click+=(_,_)=>{if(done)dialog.Close();else{cancel.Cancel();stop.IsEnabled=false;detail.Text="正在取消，保留原设置…";}};
         var watch=Stopwatch.StartNew();
@@ -39,11 +38,6 @@ partial class MainWindow {
                 if(kind=="apply"){
                     await Task.Run(()=>m.Apply(o));
                     commit=true;parts.Add("输入法设置已保存并重新加载。");
-                    if(wantNative is bool native&&native!=m.Enhanced){
-                        m.Progress("切换候选框","请查看 Windows 权限提示。",null,false);
-                        try{await Task.Run(()=>m.SwitchNative(!native));wantNative=null;reboot=native;parts.Insert(0,native?Manager.RestartText:"已恢复原版候选框，请重新打开需要打字的应用。");}
-                        catch(Exception e){parts.Add("选字框未切换："+e.Message);}
-                    }else wantNative=null;
                     saved=JsonSerializer.Serialize(o);
                 }
                 if(kind is "apply" or "repair"){
@@ -56,7 +50,7 @@ partial class MainWindow {
                     m.Progress("重新加载输入法","正在编译词典…",null,false);await Task.Run(m.Deploy);
                 }
                 parts.Add(m.Current());
-                stage.Text=retry||wantNative!=null&&kind=="apply"?(commit?"已应用，部分功能需处理":"自动更新未修复"):"操作成功";
+                stage.Text=retry?(commit?"已应用，部分功能需处理":"自动更新未修复"):"操作成功";
                 bar.IsIndeterminate=false;bar.Value=100;
                 Page();
             }catch(OperationCanceledException)when(cancel.IsCancellationRequested){
@@ -67,7 +61,6 @@ partial class MainWindow {
                 try{m.Note("操作异常："+ex.Message);}catch{}
             }finally{
                 done=true;timer.Stop();m.Cancel=default;m.Progress=delegate{};
-                if(reboot)stage.Text="需要重启电脑";
                 detail.Text=string.Join("\n\n",parts);status.Text=stage.Text;
                 bar.Visibility=Visibility.Collapsed;stop.Content="知道了";stop.IsEnabled=true;
                 elapsed.Text=$"用时 {watch.Elapsed.TotalSeconds:F1} 秒";

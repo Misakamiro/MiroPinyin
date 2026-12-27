@@ -9,7 +9,6 @@ if($ManifestOnly){
 $model="$root/dist/miro15-models"
 $env:PYTHONPATH="$root/work/full/modules"
 $env:NODE_PATH="$root/dist/ui-test/node_modules"
-if(!$env:IME_BIN){$env:IME_BIN="$env:ProgramFiles/Rime/weasel-0.17.4"}
 if(!$env:MIRO_TEST_MODEL){$env:MIRO_TEST_MODEL="$root/work/full/wx/wanxiang-lts-zh-hans.gram"}
 if(!(Test-Path -LiteralPath $env:MIRO_TEST_MODEL)){throw 'Set MIRO_TEST_MODEL to a clean Wanxiang model file'}
 function Run-Py([string[]]$arguments){
@@ -27,19 +26,54 @@ if((Split-Path $env:MIRO_LAB -Leaf) -ne 'data' -or (Split-Path (Split-Path $env:
 $labDir=Get-Item -LiteralPath $env:MIRO_LAB
 if($labDir.LinkType -or $labDir.Parent.LinkType){throw 'Test path must not be a link'}
 $suite="$PSScriptRoot/engine.py"
-if(!(Test-Path -LiteralPath "$Lab/build/rime_ice.schema.yaml")){
-    Run-Py @($suite,'--compile')
+$env:IME_BIN=Join-Path $labDir.Parent.FullName 'runtime'
+$env:MIRO_TEST_VERSION=([version](Get-Item -LiteralPath "$dest/MiroPinyin.exe").VersionInfo.FileVersion).ToString(3)
+$env:MIRO_TEST_OUTPUT=$dest
+$env:PYTHONDONTWRITEBYTECODE='1'
+$manifest=Get-Content "$env:IME_BIN/runtime.json" -Raw|ConvertFrom-Json -AsHashtable
+foreach($name in $manifest.files.Keys){
+    if((Get-FileHash -LiteralPath (Join-Path $env:IME_BIN $name)).Hash -ne $manifest.files[$name]){throw "Test runtime mismatch $name"}
 }
+if((Get-FileHash -LiteralPath "$Lab/wanxiang-lts-zh-hans.gram").Hash -ne (Get-FileHash -LiteralPath $env:MIRO_TEST_MODEL).Hash){throw 'Model mismatch'}
+foreach($lua in Get-ChildItem "$PSScriptRoot/../miro*.lua"){
+    if((Get-FileHash -LiteralPath $lua.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path "$Lab/lua" $lua.Name)).Hash){throw "Lua mismatch: $lua"}
+}
+if(Test-Path -LiteralPath "$Lab/build"){
+    $fresh=[IO.Directory]::CreateTempSubdirectory('Miro-Test-replay-').FullName
+    $target=New-Item -ItemType Directory -Path (Join-Path $fresh 'data')
+    Get-ChildItem $Lab -Exclude 'build','*.userdb','miro_choices.stats*','user.yaml','*.log'|Copy-Item -Recurse -Destination $target.FullName
+    $Lab=$env:MIRO_LAB=$target.FullName
+}
+Copy-Item -LiteralPath "$env:IME_BIN/runtime.json" -Destination $dest
+Run-Py @($suite,'--compile')
 Select-String -LiteralPath "$Lab/build/rime_ice.schema.yaml" -Pattern 'miro_gc|force_gc' | ForEach-Object { $_.Line }
 $failures=@()
 function Invoke-Check($label,[scriptblock]$action){
     try{ & $action; Write-Output "PASS $label" }
     catch{ $script:failures+=$label; Write-Output "FAIL $label : $_" }
 }
+Invoke-Check 'TSF clients' { & "$PSScriptRoot/clients.ps1" -Runtime $env:IME_BIN }
+Invoke-Check 'native session' {
+    # Use a non-ASCII data path even on machines with an English user name.
+    $copy=[IO.Directory]::CreateTempSubdirectory('Miro-Test-host-中文-').FullName
+    $data=Join-Path $copy 'data'
+    Copy-Item -LiteralPath $Lab -Destination $data -Recurse
+    $originalStage=$env:MIRO_STAGE_DATA
+    try{
+        $env:MIRO_STAGE_DATA=$data
+        foreach($command in 'MiroDeployer.exe /deploy','MiroDeployer.exe /probe','MiroServer.exe /test-segments'){
+            $file,$argument=$command.Split(' ')
+            $native=Start-Process -FilePath (Join-Path $env:IME_BIN $file) -ArgumentList $argument -WorkingDirectory $env:IME_BIN -WindowStyle Hidden -PassThru
+            if(!$native.WaitForExit(180000)){ $native.Kill();throw "$command timed out" }
+            if($native.ExitCode){throw "$command failed: $($native.ExitCode)"}
+        }
+    }finally{$env:MIRO_STAGE_DATA=$originalStage}
+}
 Invoke-Check 'desktop' {
     & node "$root/desktop/test-ui.cjs"
     if($LASTEXITCODE){throw 'UI tests failed'}
 }
+if(!$env:MIRO_IMPORT_LAB){throw 'Missing isolated import fixture'}
 if($env:MIRO_IMPORT_LAB){
     Invoke-Check 'imported words' {
         $oldLab=$env:MIRO_LAB
@@ -51,14 +85,21 @@ if($env:MIRO_IMPORT_LAB){
     }
 }
 Invoke-Check 'accuracy' {
-    Run-Py @($suite,'--suite')
-    Copy-Item -LiteralPath "$Lab/miro15final.json" -Destination $dest
+    try{Run-Py @($suite,'--suite')}
+    finally{if(Test-Path -LiteralPath "$Lab/accuracy.json"){Copy-Item -LiteralPath "$Lab/accuracy.json" -Destination $dest}}
 }
 if(!$NoBenchmark){
     Invoke-Check 'holdout' {
         if(!(Test-Path "$model/holdout.json")){Run-Py @("$PSScriptRoot/holdout.py",'freeze',"$model/holdout.json")}
         Run-Py @("$PSScriptRoot/holdout.py","$model/holdout.json","$dest/measured.json")
-        if(Test-Path "$model/control.json"){Run-Py @("$PSScriptRoot/holdout.py",'compare',"$model/control.json","$dest/measured.json")}
+        if((Get-Content "$dest/measured.json" -Raw|ConvertFrom-Json).Count -ne 3000){throw "Incomplete holdout"}
+    }
+    Invoke-Check 'short typo retyping' {
+        $report = Run-Py @("$PSScriptRoot/retype.py")
+        $stats = $report | ConvertFrom-Json
+        if($stats.samples -ne 451 -or $stats.committed -le 0){throw "Incomplete retyping replay"}
+        Set-Content -LiteralPath "$dest/retype.json" -Value $report -Encoding utf8
+        Write-Output $report
     }
 }
 Invoke-Check 'long' { Run-Py @("$PSScriptRoot/engine.py",'--long') }
@@ -67,6 +108,8 @@ Invoke-Check 'rejection' { Run-Py @("$PSScriptRoot/engine.py",'--reject') }
 Invoke-Check 'local' { Run-Py @("$PSScriptRoot/engine.py",'--local') }
 Invoke-Check 'words' {
     Run-Py @($suite,'--words')
+    $words=Get-Content "$Lab/words.json" -Raw|ConvertFrom-Json
+    if(!$NoBenchmark -and ($words.phrases.stats.scenes -ne 120 -or $words.contrast.stats.scenes -ne 40 -or $words.space.stats.scenes -ne 40)){throw 'Required streams missing'}
     Copy-Item -LiteralPath "$Lab/words.json" -Destination $dest
 }
 Invoke-Check 'manifest' {

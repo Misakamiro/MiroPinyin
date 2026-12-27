@@ -8,7 +8,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Microsoft.Win32;
 using System.Runtime.InteropServices;
 
 namespace Miro;
@@ -50,7 +49,7 @@ public sealed partial class Manager {
     };
     public const string Model="wanxiang-lts-zh-hans.gram";
     const string ModelHash="8FAF066988A00FDD31E0D80F231E0B8DB8EA78F3412B3214C700FD3EBB53AF0E";
-    const string TaskName="MiroPinyin-Dictionaries";
+    const string LegacyTask="MiroPinyin-Dictionaries";
     public static string Self=>Environment.ProcessPath!;
     static readonly HttpClient Net=new(){Timeout=TimeSpan.FromMinutes(20)};
     static readonly string[] Public=["cn_dicts/base.dict.yaml","cn_dicts/ext.dict.yaml","cn_dicts/tencent.dict.yaml","en_dicts/en.dict.yaml","en_dicts/en_ext.dict.yaml"];
@@ -67,23 +66,18 @@ public sealed partial class Manager {
         if(!Testing&&Ready)Deploy();
     }
     public string Log=>Path.Combine(Home,"updates.log");
-    public string Deployer=>Path.Combine(Bin,"WeaselDeployer.exe");
-    public string Core=>Path.Combine(Bin,"WeaselServer.exe");
+    public string Deployer=>Path.Combine(Bin,"MiroDeployer.exe");
+    public string Core=>Path.Combine(Bin,"MiroServer.exe");
     public bool Ready=>Bin.Length>0 && File.Exists(Deployer) && File.Exists(Core);
     public bool Testing;
     public Manager(string? sandbox=null){
         Testing=sandbox!=null;
-        Root=sandbox!=null?Path.Combine(sandbox,"data"):Registry.GetValue(@"HKEY_CURRENT_USER\Software\Rime\Weasel","RimeUserDir",null) as string ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Rime");
-        Home=Path.Combine(sandbox??Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MiroPinyin");
-        if(string.IsNullOrWhiteSpace(Root)||!Path.IsPathFullyQualified(Root))throw new Exception("未能识别 Rime 用户目录。");
+        Root=Path.Combine(sandbox??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"MiroPinyin"),"data");
+        Home=sandbox!=null?Path.Combine(sandbox,"MiroPinyin"):Path.Combine(LegacyHome,"Independent");
         Detect();
     }
     public void Detect(){
-        try{Bin=Path.GetDirectoryName(Process.GetProcessesByName("WeaselServer").FirstOrDefault()?.MainModule?.FileName)??"";}catch{}
-        foreach(var pf in new[]{Environment.SpecialFolder.ProgramFiles,Environment.SpecialFolder.ProgramFilesX86}){
-            var p=Path.Combine(Environment.GetFolderPath(pf),"Rime");
-            if(!Ready && Directory.Exists(p))Bin=Directory.GetDirectories(p,"weasel-*").OrderDescending().FirstOrDefault(x=>File.Exists(Path.Combine(x,"WeaselDeployer.exe")))??"";
-        }
+        Bin=Testing?Path.Combine(Path.GetDirectoryName(Root)!,"runtime"):ActiveDirectory();
     }
     public Options Load()=>Installed?JsonSerializer.Deserialize<Options>(File.ReadAllText(State))!:new();
     static ZipArchive Resource(string name="pack.zip")=>new(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!,ZipArchiveMode.Read);
@@ -98,18 +92,20 @@ public sealed partial class Manager {
     public static void Open(string link)=>Process.Start(new ProcessStartInfo(link){UseShellExecute=true});
     static int Exec(string path,params string[] args){
         var info=new ProcessStartInfo(path){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(path)!};
+        info.Environment.Remove("MIRO_STAGE_DATA");
         foreach(var a in args)info.ArgumentList.Add(a);
         using var p=Process.Start(info)!;
         if(!p.WaitForExit(180000)){
             if(!p.HasExited)p.Kill();
             p.WaitForExit();
-            throw new TimeoutException("小狼毫部署超过 3 分钟，请检查输入法状态后重试。");
+            throw new TimeoutException("Miro 部署超过 3 分钟，请检查输入法状态后重试。");
         }
         return p.ExitCode;
     }
     public void Deploy(){
         if(Testing)return;
-        if(!Ready || Exec(Deployer,"/deploy")!=0)throw new Exception("小狼毫部署失败。");
+        EnsureIdle();
+        if(!Ready || Exec(Deployer,"/deploy")!=0)throw new Exception("Miro 部署失败。");
         if(!File.Exists(Path.Combine(Root,"build","default.yaml")))throw new Exception("未生成有效配置。");
     }
     public void Note(string text){
@@ -246,9 +242,10 @@ public sealed partial class Manager {
     }
     public async Task Apply(Options o,JsonObject? original=null,JsonObject? draft=null){
         Detect();
+        if(!Testing)EnsureIdle();
         Progress("检查输入法","确认安装位置和所需文件",null,true);
         Cancel.ThrowIfCancellationRequested();
-        if(!Testing&&!Ready)throw new Exception("还没找到小狼毫。请先安装或启动小狼毫，再回到这里点「重新检测」。");
+        if(!Testing&&!Ready)throw new Exception("请先安装 Miro 拼音。");
         Directory.CreateDirectory(Root);Directory.CreateDirectory(Home);
         var tmp=Directory.CreateTempSubdirectory("Miro-");
         try{
@@ -383,6 +380,7 @@ public sealed partial class Manager {
             var before=Backup(true);
             if(original!=null&&!JsonNode.DeepEquals(original,Documents()))throw new InvalidDataException("配置已变化，请重新载入。");
             Cancel.ThrowIfCancellationRequested();
+            if(!Testing)EnsureIdle();
             Progress("保存设置和词库","请保持窗口打开",null,false);
             if(!File.Exists(Path.Combine(Home,"original.zip")))File.Copy(before,Path.Combine(Home,"original.zip"));
             var added=files.Keys.Concat(edits.Keys).Concat(o.Smart&&o.Ice?[Lexicon]:Array.Empty<string>()).Distinct().Where(f=>!File.Exists(Safe(f))).ToArray();
@@ -466,6 +464,7 @@ public sealed partial class Manager {
             }
             if(changes.Count>0||(Load().Smart&&!File.Exists(Safe(Lexicon)))){
                 Cancel.ThrowIfCancellationRequested();
+                if(!Testing)EnsureIdle();
                 Progress("备份并更新词库","正在重新加载输入法",null,false);
                 var snapshot=Backup(true);
                 bool hadIndex=File.Exists(Safe(Lexicon));
@@ -479,7 +478,7 @@ public sealed partial class Manager {
             Note(changes.Count==0?"公共词表已是最新。":$"已更新 {changes.Count} 份公共词表。");
         }finally{stage.Delete(true);}
     }
-    public string Stable=>Path.Combine(Home,"MiroPinyin.exe");
+    public string Stable=>Path.Combine(Bin,"MiroPinyin.exe");
     [DllImport("shell32.dll")]static extern int SHQueryUserNotificationState(out int state);
     [DllImport("user32.dll")]static extern bool GetLastInputInfo(ref LastInput input);
     [StructLayout(LayoutKind.Sequential)]struct LastInput{public uint Size,Tick;}
@@ -489,7 +488,7 @@ public sealed partial class Manager {
         if(opt.Days==0||!opt.Ice||File.GetLastWriteTimeUtc(last).AddDays(opt.Days)>DateTime.UtcNow)return;
         var inp=new LastInput{Size=8};
         SHQueryUserNotificationState(out int state);
-        if(state is 2 or 3 or 4||!GetLastInputInfo(ref inp)||unchecked((uint)Environment.TickCount-inp.Tick)<60000||Process.GetProcessesByName("WeaselDeployer").Length!=0){Note("已推迟：电脑正在使用，稍后自动重试。");return;}
+        if(state is 2 or 3 or 4||!GetLastInputInfo(ref inp)||unchecked((uint)Environment.TickCount-inp.Tick)<60000||Process.GetProcessesByName("MiroDeployer").Length!=0){Note("已推迟：电脑正在使用，稍后自动重试。");return;}
         await Update();
     }
     public void Export(string dest,IEnumerable<string> groups){
@@ -498,101 +497,5 @@ public sealed partial class Manager {
         foreach(var name in groups.Where(Groups.ContainsKey).Select(k=>"cn_dicts/miro_"+k+".dict.yaml").Append("miro_terms.txt")){
             using var f=z.GetEntry(name)!.Open();using var g=output.CreateEntry(name).Open();f.CopyTo(g);
         }
-    }
-    public static int Native(bool restore){
-        var dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Rime","weasel-0.17.4");
-        var file=Path.Combine(dir,"WeaselServer.exe");
-        if(!Environment.Is64BitProcess || !Environment.Is64BitOperatingSystem)return 2;
-        using var cls=Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Classes\CLSID\{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}\InprocServer32");
-        if(!string.Equals(Environment.ExpandEnvironmentVariables(cls?.GetValue(null) as string??""),Client,StringComparison.OrdinalIgnoreCase))return 6;
-        if(Hash(Path.Combine(dir,"rime.dll"))!="2D8F1BC3737635A11D9FB1BFCA4DC9E70533633930A8A0142A81CA879C39C45B")return 2;
-        using var z=Resource();
-        var files=new[]{(path:file,name:"WeaselServer.exe",original:OriginalServer),
-                        (path:Client,name:"weaselx64.dll",original:OriginalClient)};
-        var pending=new List<(string path,string temp,string rollback,string expected)>();
-        var done=new Stack<(string path,string rollback)>();
-        try{
-            var receipt=Path.Combine(dir,WindowReceipt);
-            if(File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint)||
-               File.Exists(receipt)&&File.GetAttributes(receipt).HasFlag(FileAttributes.ReparsePoint))return 4;
-            var serverHash=Hash(file);
-            var clientHash=Hash(Client);
-            bool knownPair=MatchesInstalledPair(dir,serverHash,clientHash);
-            foreach(var part in files){
-                var current=Hash(part.path);
-                if(current!=(part.path==file?serverHash:clientHash))return 3;
-                var integrated=EmbeddedHash(part.name);
-                if(current!=part.original && current!=integrated && !knownPair &&
-                   !(part.path==file&&current==PriorServer&&clientHash==OriginalClient))return 3;
-                var desired=restore?part.original:integrated;
-                if(current==desired)continue;
-                var backup=part.path+".miro-original";
-                if(current==part.original&&!File.Exists(backup))File.Copy(part.path,backup);
-                if(!File.Exists(backup)||Hash(backup)!=part.original)return 4;
-                var temp=part.path+"."+Guid.NewGuid().ToString("N");
-                pending.Add((part.path,temp,temp+".old",desired));
-                if(restore)File.Copy(backup,temp);
-                else z.GetEntry("native/"+part.name)!.ExtractToFile(temp);
-                if(Hash(temp)!=desired)return 4;
-            }
-            if(pending.Count==0)return 0;
-            Exec(file,"/q");
-            for(int i=0;i<40&&Process.GetProcessesByName("WeaselServer").Length>0;i++)Thread.Sleep(100);
-            if(Process.GetProcessesByName("WeaselServer").Length>0)return 5;
-            var modelParts=z.Entries.Where(e=>e.FullName.StartsWith("native/miro-lm/",StringComparison.Ordinal)).ToArray();
-            var modelDir=Path.Combine(dir,"miro-lm");
-            if(Directory.Exists(modelDir)&&File.GetAttributes(modelDir).HasFlag(FileAttributes.ReparsePoint))return 4;
-            if(modelParts.Length>0&&!restore)Directory.CreateDirectory(modelDir);
-            foreach(var entry in modelParts){
-                if(entry.Name.Length==0||entry.FullName!="native/miro-lm/"+entry.Name)throw new InvalidDataException();
-                var path=Path.Combine(modelDir,entry.Name);
-                var exists=File.Exists(path);
-                if(exists&&File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))throw new IOException();
-                if(restore){
-                    if(!exists)continue;
-                    var old=path+"."+Guid.NewGuid().ToString("N")+".old";
-                    File.Move(path,old);
-                    done.Push((path,old));
-                    continue;
-                }
-                var tmp=path+"."+Guid.NewGuid().ToString("N");
-                try{
-                    entry.ExtractToFile(tmp);
-                    using(var input=entry.Open())
-                        if(Hash(tmp)!=Convert.ToHexString(SHA256.HashData(input)))throw new InvalidDataException();
-                    if(exists)File.Replace(tmp,path,tmp+".old");else File.Move(tmp,path);
-                    done.Push((path,exists?tmp+".old":""));
-                }finally{File.Delete(tmp);}
-            }
-            foreach(var p in pending.OrderBy(x=>x.path==file)){
-                File.Replace(p.temp,p.path,p.rollback);
-                done.Push((p.path,p.rollback));
-                if(Hash(p.path)!=p.expected)throw new IOException("Hash mismatch");
-            }
-            // Commit the installation receipt last, alongside the protected binaries.
-            if(restore)File.Delete(receipt);
-            else Put(receipt,EmbeddedHash("WeaselServer.exe")+"\n"+EmbeddedHash("weaselx64.dll")+"\n");
-        }catch{
-            while(done.TryPop(out var x)){
-                if(x.rollback=="")File.Delete(x.path);
-                else File.Move(x.rollback,x.path,true);
-            }
-            return 7;
-        }finally{
-            foreach(var p in pending)if(File.Exists(p.temp))File.Delete(p.temp);
-        }
-        foreach(var part in done)if(part.rollback.Length>0)File.Delete(part.rollback);
-        return 0;
-    }
-    public void SwitchNative(bool restore){
-        if(!Ready||!Bin.Equals(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Rime","weasel-0.17.4"),StringComparison.OrdinalIgnoreCase))throw new Exception("原生增强只支持默认目录中的官方小狼毫 0.17.4 x64。其他版本可使用主题。");
-        using var child=Process.Start(new ProcessStartInfo(Self,restore?"--original":"--native"){UseShellExecute=true,Verb="runas"})!;
-        child.WaitForExit();
-        if(Process.GetProcessesByName("WeaselServer").Length==0)Process.Start(new ProcessStartInfo(Core){WorkingDirectory=Bin,UseShellExecute=false});
-        if(child.ExitCode==7)throw new Exception("无法更新正在使用的选字框。请先切到微软拼音，关闭使用小狼毫的应用再重试。");
-        if(child.ExitCode!=0||Enhanced==restore)throw new Exception("组件或安装位置未通过检查。错误码 "+child.ExitCode);
-        Directory.CreateDirectory(Home);
-        if(restore)File.Delete(RebootFile);else Put(RebootFile,BootTime.ToString());
-        Note(restore?"已恢复原版候选框。":RestartText);
     }
 }

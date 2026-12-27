@@ -70,7 +70,7 @@ function appearance(){
       const line=row(title),picker=add('input','',line),opacity=add('input','',line);picker.type='color';picker.value=color(name).slice(0,7);Object.assign(opacity,{type:'range',min:0,max:255,value:parseInt(color(name).slice(-2),16),title:'不透明度'});
       picker.oninput=opacity.oninput=()=>write('weasel',`preset_color_schemes/${scheme}/${name}`,'0x'+Number(opacity.value).toString(16).padStart(2,'0')+reverseColor(picker.value.slice(1)))
     }
-  }else{toggle('Enhanced',state.olderEnhanced?'更新增强候选窗':'增强候选窗','在支持的输入框中点拼音改字，也可翻页、收藏和展开候选。安装或更新后需要重启电脑。',native??state.enhanced,v=>native=v);
+  }else{add('p','增强候选框随 Miro 一起更新，支持点按拼音改字、翻页、收藏和展开。');
     style('hover_type','鼠标悬停','semi_hilite',{none:'无',semi_hilite:'半高亮',hilite:'高亮'});style('preedit_type','拼音显示','composition',{composition:'输入编码',preview:'首选预览',preview_all:'全部预览'});
     for(const [key,label,initial] of [['inline_preedit','输入框内显示拼音',true],['paging_on_scroll','滚轮翻页',true],['click_to_capture','点击捕获候选窗',false],['enhanced_position','增强光标定位',false],['vertical_auto_reverse','竖排自动反转',false],['vertical_text_left_to_right','竖写从左到右',false],['vertical_text_with_wrap','竖写换行',false],['display_tray_icon','显示托盘图标',true],['ascii_tip_follow_cursor','英文状态提示跟随光标',false]])style(key,label,initial);
     style('candidate_abbreviate_length','长候选截断长度',0,null,0,200);

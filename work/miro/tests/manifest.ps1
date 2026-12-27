@@ -29,3 +29,9 @@ try{
     }
     $dir.Delete()
 }
+
+# Branch-only Windows integration test. Never runs for tags, PRs or local builds.
+if($env:GITHUB_ACTIONS -eq 'true' -and $env:GITHUB_EVENT_NAME -eq 'push' -and
+    $env:GITHUB_REF -ceq 'refs/heads/test/windows-v150-to-independent-20261227'){
+    & "$PSScriptRoot/upgrade150/run.ps1"
+}

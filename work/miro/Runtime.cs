@@ -1,0 +1,292 @@
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace Miro;
+
+public sealed partial class Manager {
+    const string RuntimeKey=@"Software\MiroPinyin\Runtime";
+    const string MiroClass="{3C5F0341-A49A-49E9-9BFD-91D58C89C2EC}";
+    static string ProgramRoot=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"MiroPinyin");
+    static string LegacyHome=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MiroPinyin");
+    static readonly Lazy<string> BuildHash=new(()=>Hash(Self));
+    static string RuntimeId=>VersionText+"-"+BuildHash.Value[..16];
+    static string DirectoryFor(string id){
+        if(!Regex.IsMatch(id,@"\A\d+\.\d+\.\d+-[A-F0-9]{16}\z"))throw new InvalidDataException("无效的组件版本。");
+        return Path.Combine(ProgramRoot,id);
+    }
+    static string ActiveDirectory(){
+        using var key=Registry.LocalMachine.OpenSubKey(RuntimeKey);
+        return key?.GetValue("Active") is string id && id!=""?DirectoryFor(id):"";
+    }
+
+    static Dictionary<string,string> RuntimeFiles(string json){
+        using var doc=JsonDocument.Parse(json);
+        var map=doc.RootElement.GetProperty("files").Deserialize<Dictionary<string,string>>()!;
+        foreach(var required in new[]{"MiroServer.exe","MiroDeployer.exe","x64/MiroTSF.dll","x86/MiroTSF.dll","rime.dll","data/weasel.yaml","data/default.yaml"})
+            if(!map.ContainsKey(required))throw new InvalidDataException("组件缺失 "+required);
+        return map;
+    }
+    static void VerifyRuntime(string dir,string json){
+        foreach(var (name,expected) in RuntimeFiles(json)){
+            var file=Path.Combine(dir,name);
+            if(!File.Exists(file)||!Hash(file).Equals(expected,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("组件校验失败 "+name);
+        }
+    }
+
+    internal static void ExtractRuntime(string dir){
+        using var pack=Resource();
+        string json=Text(pack,"runtime.json");
+        Directory.CreateDirectory(dir);
+        foreach(var name in RuntimeFiles(json).Keys){
+            var dest=Path.GetFullPath(Path.Combine(dir,name));
+            if(!dest.StartsWith(Path.GetFullPath(dir)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("组件路径异常。");
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            pack.GetEntry("native/"+name)!.ExtractToFile(dest,false);
+        }
+        VerifyRuntime(dir,json);
+        Put(Path.Combine(dir,"runtime.json"),json);
+    }
+
+    // Only the elevated copy writes Program Files and machine COM registration.
+    // No caller-provided file paths or user data cross this boundary.
+    static void RegisterComponents(string dir,bool remove){
+        foreach(var arch in new[]{"x86","x64"}){
+            var tool=Path.Combine(Environment.GetFolderPath(arch=="x86"?
+                Environment.SpecialFolder.SystemX86:Environment.SpecialFolder.System),"regsvr32.exe");
+            var dll=Path.Combine(dir,arch,"MiroTSF.dll");
+            using var hive=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,arch=="x86"?RegistryView.Registry32:RegistryView.Registry64);
+            var cls=@"Software\Classes\CLSID\"+MiroClass+@"\InprocServer32";
+            using(var existing=hive.OpenSubKey(cls)){
+                if(remove&&!string.Equals(existing?.GetValue("") as string,dll,StringComparison.OrdinalIgnoreCase))continue;
+            }
+            if(Exec(tool,remove?["/s","/u",dll]:["/s",dll])!=0)
+                throw new IOException("Windows 输入组件注册失败 "+arch);
+            if(!remove){
+                using var check=hive.OpenSubKey(cls);
+                if(!string.Equals(check?.GetValue("") as string,dll,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Windows 输入组件未生效 "+arch);
+            }
+        }
+    }
+    static void PointTo(string id){
+        foreach(var view in new[]{RegistryView.Registry32,RegistryView.Registry64}){
+            using var hive=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,view);
+            using var key=hive.CreateSubKey(RuntimeKey);
+            if(id==""){
+                key.DeleteValue("Active",false);
+                key.DeleteValue("WeaselRoot",false);
+            }else{
+                key.SetValue("WeaselRoot",DirectoryFor(id));
+                key.SetValue("Active",id);
+            }
+        }
+    }
+    static void RestoreRegistration(string previous,string attempted){
+        if(previous=="")RegisterComponents(DirectoryFor(attempted),true);
+        else RegisterComponents(DirectoryFor(previous),false);
+        PointTo(previous);
+    }
+    internal static int RegisterRuntime(bool rollback){
+        if(!Environment.Is64BitProcess||!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))return 2;
+        using var gate=new Mutex(true,@"Global\MiroPinyin.Register",out var own);
+        if(!own)return 3;
+        try{
+            using var key=Registry.LocalMachine.CreateSubKey(RuntimeKey);
+            string old=key.GetValue("Active") as string??"";
+            if(key.GetValue("Registering") is string interrupted){
+                old=key.GetValue("Previous") as string??"";
+                RestoreRegistration(old,interrupted);
+                key.DeleteValue("Registering");
+                if(rollback)return 0;
+            }
+            if(rollback){
+                if(old!=RuntimeId)return 4;
+                RestoreRegistration(key.GetValue("Previous") as string??"",old);
+                return 0;
+            }
+            if(old!=""&&ParseVersion(old.Split('-')[0])>ParseVersion(VersionText))return 5;
+            string dest=DirectoryFor(RuntimeId);
+            Directory.CreateDirectory(ProgramRoot);
+            if(File.GetAttributes(ProgramRoot).HasFlag(FileAttributes.ReparsePoint))return 6;
+            if(!Directory.Exists(dest)){
+                string stage=dest+"."+Guid.NewGuid().ToString("N");
+                ExtractRuntime(stage);
+                File.Copy(Self,Path.Combine(stage,Asset));
+                Directory.Move(stage,dest);
+            }
+            if(File.GetAttributes(dest).HasFlag(FileAttributes.ReparsePoint)||Hash(Path.Combine(dest,Asset))!=BuildHash.Value)return 7;
+            using(var pack=Resource())VerifyRuntime(dest,Text(pack,"runtime.json"));
+            key.SetValue("Previous",old);
+            key.SetValue("Registering",RuntimeId);
+            try{
+                RegisterComponents(dest,false);
+                PointTo(RuntimeId);
+            }catch{
+                RestoreRegistration(old,RuntimeId);
+                key.DeleteValue("Registering");
+                throw;
+            }
+            key.DeleteValue("Registering");
+            return 0;
+        }catch(Exception e){
+            System.Windows.MessageBox.Show(e.Message,"Miro 拼音");
+            return 8;
+        }
+    }
+    static void Elevate(string action){
+        using var child=Process.Start(new ProcessStartInfo(Self,action){UseShellExecute=true,Verb="runas"})!;
+        child.WaitForExit();
+        if(child.ExitCode!=0)throw new InvalidOperationException("系统组件操作未完成，错误码 "+child.ExitCode);
+    }
+
+    static bool HasClients(string id){
+        var v=ParseVersion(id.Split('-')[0]);
+        int build=(v.Major<<20)+(v.Minor<<10)+v.Build;
+        // Original previews only identified their numeric version.
+        return ClientMarker(id)||ClientMarker(build.ToString());
+    }
+    static bool ClientMarker(string id){
+        try{
+            if(!EventWaitHandle.TryOpenExisting(@"Local\MiroPinyin.Client."+id,out var mark))return false;
+            mark.Dispose();
+            return true;
+        }catch(UnauthorizedAccessException){return true;}
+    }
+    static int Protocol(string json){
+        using var doc=JsonDocument.Parse(json);
+        return doc.RootElement.TryGetProperty("protocol",out var number)?number.GetInt32():0;
+    }
+    static bool IncompatibleClients(string active){
+        if(active=="")return false;
+        using var pack=Resource();
+        int next=Protocol(Text(pack,"runtime.json"));
+        foreach(var item in Directory.EnumerateDirectories(ProgramRoot)){
+            var id=Path.GetFileName(item);
+            if(!Regex.IsMatch(id,@"\A\d+\.\d+\.\d+-[A-F0-9]{16}\z"))continue;
+            var info=Path.Combine(item,"runtime.json");
+            if(File.Exists(info)&&next!=0&&Protocol(File.ReadAllText(info))==next)continue;
+            if(HasClients(id))return true;
+        }
+        return false;
+    }
+    static bool Running(string path){
+        if(!Path.IsPathFullyQualified(path))return false;
+        using var current=Process.GetCurrentProcess();
+        foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(path))){
+            using(p)try{
+                if(p.SessionId==current.SessionId&&
+                   path.Equals(p.MainModule?.FileName,StringComparison.OrdinalIgnoreCase))return true;
+            }catch(Exception e)when(e is System.ComponentModel.Win32Exception or InvalidOperationException){}
+        }
+        return false;
+    }
+    // Ask Restart Manager only about our older TIP files. No window titles,
+    // command lines, shutdown requests or persistent process list.
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct ClientInfo {
+        public int Pid;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Start;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=256)]public string App;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=64)]public string Service;
+        public uint Type,Status,Session,Restartable;
+    }
+    [DllImport("rstrtmgr.dll",CharSet=CharSet.Unicode)]
+    static extern int RmStartSession(out uint handle,uint flags,System.Text.StringBuilder key);
+    [DllImport("rstrtmgr.dll",CharSet=CharSet.Unicode)]
+    static extern int RmRegisterResources(uint handle,uint count,string[] files,uint apps,IntPtr processes,uint services,IntPtr names);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmGetList(uint handle,out uint needed,ref uint count,[Out] ClientInfo[] info,out uint reason);
+    [DllImport("rstrtmgr.dll")]static extern int RmEndSession(uint handle);
+    static string[] ClientNames(string[] files){
+        if(files.Length==0||RmStartSession(out uint handle,0,new System.Text.StringBuilder(33))!=0)return [];
+        try{
+            if(RmRegisterResources(handle,(uint)files.Length,files,0,IntPtr.Zero,0,IntPtr.Zero)!=0)return [];
+            uint count=64;
+            var info=new ClientInfo[count];
+            int result=RmGetList(handle,out var needed,ref count,info,out _);
+            if(result==234&&needed<=1024){
+                count=needed;
+                info=new ClientInfo[count];
+                result=RmGetList(handle,out _,ref count,info,out _);
+            }
+            if(result!=0)return [];
+            using var self=Process.GetCurrentProcess();
+            var apps=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            for(int i=0;i<count;i++){
+                var client=info[i];
+                if(client.Session!=self.SessionId||client.Pid==self.Id)continue;
+                try{
+                    using var host=Process.GetProcessById(client.Pid);
+                    long start=((long)client.Start.dwHighDateTime<<32)|(uint)client.Start.dwLowDateTime;
+                    if(host.StartTime.ToFileTimeUtc()==start)apps.Add(host.ProcessName);
+                }catch(Exception e)when(e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception){}
+            }
+            return apps.ToArray();
+        }finally{RmEndSession(handle);}
+    }
+    string OldClientHint(){
+        if(Testing||!Directory.Exists(ProgramRoot))return "";
+        var files=new List<string>();
+        foreach(var previous in Directory.EnumerateDirectories(ProgramRoot)){
+            var id=Path.GetFileName(previous);
+            if(!Regex.IsMatch(id,@"\A\d+\.\d+\.\d+-[A-F0-9]{16}\z")||previous.Equals(Bin,StringComparison.OrdinalIgnoreCase))continue;
+            if(!HasClients(id))continue;
+            foreach(var arch in new[]{"x86","x64"}){
+                var path=Path.Combine(previous,arch,"MiroTSF.dll");
+                if(File.Exists(path))files.Add(path);
+            }
+        }
+        if(files.Count==0)return "";
+        var names=ClientNames(files.ToArray());
+        var apps=names.Length==0?"部分已打开的应用":string.Join("、",names);
+        return $"新版本已安装。{apps} 仍加载旧组件，下次打开这些应用时生效。";
+    }
+    static bool Composing(){
+        try{
+            if(!EventWaitHandle.TryOpenExisting(@"Local\MiroPinyin.Composing",out var active))return false;
+            active.Dispose();return true;
+        }catch(UnauthorizedAccessException){return true;}
+    }
+    static void EnsureIdle(){
+        if(Composing())throw new InvalidOperationException("正在输入，请确认或取消当前拼音后再试。");
+    }
+    static void StopCore(string dir){
+        var server=Path.Combine(dir,"MiroServer.exe");
+        if(!Running(server))return;
+        EnsureIdle();
+        if(Exec(server,"/q")!=0||!SpinWait.SpinUntil(()=>!Running(server),TimeSpan.FromSeconds(6)))
+            throw new IOException("输入服务忙，请结束当前输入后重试。");
+    }
+    static void StartCore(string dir){
+        var server=Path.Combine(dir,"MiroServer.exe");
+        if(!Running(server)){
+            var start=new ProcessStartInfo(server){WorkingDirectory=dir,UseShellExecute=false};
+            start.Environment.Remove("MIRO_STAGE_DATA");
+            using var process=Process.Start(start);
+        }
+        var timeout=Stopwatch.StartNew();
+        do{
+            Thread.Sleep(250);
+            if(Running(server)&&Exec(Path.Combine(dir,"MiroDeployer.exe"),"/ready")==0)return;
+        }while(timeout.Elapsed<TimeSpan.FromSeconds(20));
+        throw new IOException("新版输入服务没有建立可用的输入会话。");
+    }
+    static void CompileIsolated(string bin,string data,string mode="/deploy"){
+        var info=new ProcessStartInfo(Path.Combine(bin,"MiroDeployer.exe")){
+            UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=bin};
+        info.ArgumentList.Add(mode);
+        info.Environment["MIRO_STAGE_DATA"]=Path.GetFullPath(data);
+        using var process=Process.Start(info)!;
+        if(!process.WaitForExit(180000)){process.Kill();throw new TimeoutException("隔离部署超时。");}
+        if(process.ExitCode!=0)throw new IOException($"隔离部署检查 {mode} 失败，错误码 {process.ExitCode}。");
+    }
+}

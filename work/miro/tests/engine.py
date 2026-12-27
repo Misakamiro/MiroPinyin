@@ -1,5 +1,6 @@
 """Run only on a disposable Miro --test configuration, never the live Rime directory."""
 import ctypes as ct
+import hashlib
 import json
 import os
 import sys
@@ -12,9 +13,19 @@ if '--words' in sys.argv:
     from streams import replay
     replay(root, '--baseline' in sys.argv)
     sys.exit(0)
-binary = Path(os.environ['IME_BIN'])
+binary = Path(os.environ['IME_BIN']).resolve()
+if binary.name!='runtime' or not binary.parent.name.startswith('Miro-Test-'):
+    raise SystemExit('Use the extracted standalone runtime, never the system IME')
+bundle = json.loads((binary/'runtime.json').read_text('utf8'))
+digest = hashlib.sha256((binary/'rime.dll').read_bytes()).hexdigest()
+if digest!=bundle['files']['rime.dll'] or digest!='61f5793a3dffd532b06cd9aef4db0314c4abcbf75d007e4b4da813bd910c7e62':
+    raise SystemExit('Unexpected test engine')
+
 handle = os.add_dll_directory(str(binary))
 api = ct.CDLL(str(binary/'rime.dll'))
+loaded = ct.create_unicode_buffer(32768)
+if not ct.windll.kernel32.GetModuleFileNameW(ct.c_void_p(api._handle),loaded,len(loaded)) or Path(loaded.value).resolve()!=binary/'rime.dll':
+    raise SystemExit('Loaded a different runtime')
 ptr, string, integer = ct.c_void_p, ct.c_char_p, ct.c_int
 
 class Traits(ct.Structure):
@@ -38,6 +49,7 @@ api.RimeSetup(ct.byref(traits))
 if "--compile" in sys.argv:
     api.RimeDeployerInitialize(ct.byref(traits))
     build.mkdir(exist_ok=True)
+    print('Compiled runtime',binary,bundle['librime'],digest)
     for name in ('melt_eng','radical_pinyin'):
         assert api.RimeDeploySchema(encoded(root/(name+'.schema.yaml')))
     assert api.RimeDeployConfigFile(b'default.yaml',b'config_version')
@@ -128,15 +140,18 @@ def main():
         times=sorted(latencies[20:])
         mem=(ct.c_size_t*10)()
         assert ct.windll.psapi.GetProcessMemoryInfo(ptr(-1),ct.byref(mem),80)
-        stats={'variant':'1.5','RSS_MiB':mem[2]>>20,'p50':round(times[len(times)//2],3),'p95':round(times[int(.95*len(times))],3),
+        stats={'variant':os.environ['MIRO_TEST_VERSION'],'weasel':bundle['weasel'],'librime':bundle['librime'],'engine_sha256':digest,'RSS_MiB':mem[2]>>20,'p50':round(times[len(times)//2],3),'p95':round(times[int(.95*len(times))],3),
                'p99':round(times[int(.99*len(times))],3)}
         for group in ('core','holdout','all'):
             part=[x for x in values if group=='all' or x[0]==group]
             stats[group]=[sum(x[4]==1 for x in part),sum(x[4]>0 for x in part),len(part)]
             stats[group+'_top3']=sum(0<x[4]<=3 for x in part)
         print(stats)
-        (root/'miro15final.json').write_text(json.dumps([stats,values],ensure_ascii=False),'utf8')
+        (root/'accuracy.json').write_text(json.dumps([stats,values],ensure_ascii=False),'utf8')
         assert stats['all'][0]>=613 and stats['all_top3']>=622
+        # Case-preserving exact spellings from the enabled mixed table.
+        for word in ('CMake','Rust','Qwen'):
+            assert enter(word.lower())[0]==word,word
         sys.exit(0)
     if "--long" in sys.argv:
         rescued=0
@@ -199,13 +214,18 @@ def main():
                 assert commit()==goal
         for prefix,goal in [('蓝莓','经历'),('柠檬','经理')]:
             assert enter('jingli',prefix)[0]==goal,(prefix,goal)
-        for _ in range(2):
-            choices=enter('huifu','系统')
-            assert choices[0]=='恢复' and '回复' in choices,choices
-            keypress(str(choices.index('回复')+1))
-            assert commit()=='回复'
+        choices=enter('huifu','系统')
+        assert choices[0]=='恢复' and '回复' in choices,choices
+        keypress(str(choices.index('回复')+1))
+        assert commit()=='回复'
         assert enter('huifu','系统')[0]=='回复'
+        assert enter('huifu','备份系统')[0]=='恢复'
         assert enter('huifu','备份')[0]=='恢复'
+        assert enter('xitong')[0]=='系统'
+        predicted=keypress(' ')[1]
+        assert commit()=='系统' and predicted[:1]==['回复'],predicted
+        assert enter('huifu','系统')[0]=='回复'
+        print('PASS single manual selection, same-context prediction and different context with shared suffix')
         api.RimeSetOption(session,b'miro_local_context',0)
         api.RimeSetOption(session,b'miro_local_context',1)
         assert enter('huifu','系统')[0]=='恢复'

@@ -12,13 +12,12 @@ namespace Miro;
 public sealed partial class Manager {
     const string Project="Misakamiro/MiroPinyin",Asset="MiroPinyin.exe";
     const long MaxAsset=512L*1024*1024;
-    static readonly string[] ManagedScripts=["miro","miro_next","miro_memory","miro_rank","miro_assist","miro_lattice","miro_gc"];
     internal static string VersionText=>typeof(Manager).Assembly.GetName().Version!.ToString(3);
-    static readonly bool Preview=typeof(Manager).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+    internal static readonly bool Preview=typeof(Manager).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .Any(x=>x.Key=="ReleaseChannel"&&x.Value=="preview");
     internal static string DisplayVersion=>Preview?VersionText+" 测试版":VersionText;
-    static bool CanUpgrade(string version,bool preview){
-        int cmp=ParseVersion(version).CompareTo(ParseVersion(VersionText));
+    static bool CanUpgrade(string version,bool preview,string? current=null){
+        int cmp=ParseVersion(version).CompareTo(ParseVersion(current??VersionText));
         return cmp>0 || (cmp==0&&preview);
     }
     static string? PublicKey=>typeof(Manager).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(x=>x.Key=="UpdatePublicKey")?.Value;
@@ -29,7 +28,18 @@ public sealed partial class Manager {
     Task<object>? work;
     CancellationTokenSource? cancelSoftware;
     Release? available;
+    HttpClient releaseClient=Net;
+    string? releaseKey=PublicKey;
+    string installedVersion=VersionText;
     string? staged;
+    string Cache=>Path.Combine(Home,"packages");
+    string CachedVersion=>Path.Combine(Cache,"ready");
+    string LastCheck=>Path.Combine(Home,"checked-release");
+    string Consent=>Path.Combine(Home,"activate-later");
+    internal bool ShowUpdates;
+    internal bool LegacyUpgrade;
+    internal bool NeedsInstall=>!Installed||!Enhanced||Path.GetFileName(Bin)!=RuntimeId||File.Exists(Journal);
+
     internal bool ExitForUpdate { get; private set; }
     internal bool Updating=>work!=null;
 
@@ -38,24 +48,24 @@ public sealed partial class Manager {
             throw new InvalidDataException("正式版版本号无效。");
         return v;
     }
-    static Manifest VerifyManifest(byte[] body,byte[] signature,string tag,string? key) {
+    static Manifest VerifyManifest(byte[] body,byte[] signature,string tag,string? key,bool selfCheck=false,string? current=null) {
         if(string.IsNullOrEmpty(key))throw new InvalidDataException("此构建未配置发布公钥，无法验证新版。");
         using var verifier=ECDsa.Create();
         verifier.ImportSubjectPublicKeyInfo(Convert.FromBase64String(key),out _);
         if(verifier.KeySize!=256||!verifier.VerifyData(body,signature,HashAlgorithmName.SHA256))throw new InvalidDataException("发布签名不正确，已停止更新。");
         var m=JsonSerializer.Deserialize<Manifest>(body);
         if(m==null||m.Project!=Project||m.Asset!=Asset||"v"+m.Version!=tag||m.Size is <=0 or > MaxAsset||
-           !Regex.IsMatch(m.Sha256??"",@"\A[0-9a-fA-F]{64}\z")||!CanUpgrade(m.Version,Preview))
+           !Regex.IsMatch(m.Sha256??"",@"\A[0-9a-fA-F]{64}\z")||(selfCheck?m.Version!=VersionText:!CanUpgrade(m.Version,Preview,current)))
             throw new InvalidDataException("更新清单不匹配或不是较新版本。");
         return m;
     }
     static string DownloadUrl(string version,string name)=>$"https://github.com/{Project}/releases/download/v{version}/{name}";
-    static async Task<HttpResponseMessage> OpenRelease(string url,CancellationToken token) {
+    async Task<HttpResponseMessage> OpenRelease(string url,CancellationToken token) {
         using var req=new HttpRequestMessage(HttpMethod.Get,url);
         req.Headers.UserAgent.ParseAdd("MiroPinyin/"+VersionText);
-        return await Net.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,token);
+        return await releaseClient.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,token);
     }
-    static async Task<byte[]> SmallFile(string url,int limit,CancellationToken token) {
+    async Task<byte[]> SmallFile(string url,int limit,CancellationToken token) {
         using var response=await OpenRelease(url,token);
         response.EnsureSuccessStatusCode();
         await response.Content.LoadIntoBufferAsync(limit,token);
@@ -71,10 +81,10 @@ public sealed partial class Manager {
         var json=doc.RootElement;
         var tag=json.GetProperty("tag_name").GetString()??"";
         if(json.GetProperty("draft").GetBoolean()||json.GetProperty("prerelease").GetBoolean()||!tag.StartsWith('v'))return new {message="暂未找到可用的正式版。"};
-        if(!CanUpgrade(tag[1..],Preview))return new {message="当前已是最新版本。"};
+        if(!CanUpgrade(tag[1..],Preview,installedVersion))return new {message="当前已是最新版本。"};
         var body=await SmallFile(DownloadUrl(tag[1..],"release.json"),4096,token);
         var sig=await SmallFile(DownloadUrl(tag[1..],"release.sig"),128,token);
-        var manifest=VerifyManifest(body,sig,tag,PublicKey);
+        var manifest=VerifyManifest(body,sig,tag,releaseKey,current:installedVersion);
         var notes=json.GetProperty("body").GetString()??"";
         notes=notes[..Math.Min(notes.Length,6000)];
         available=new(manifest,body,sig);
@@ -85,10 +95,18 @@ public sealed partial class Manager {
             throw new InvalidDataException("下载文件校验失败，已保留原程序。");
     }
     async Task<object> StageSoftware(Release release,CancellationToken token) {
-        var dir=Directory.CreateTempSubdirectory("Miro-Update-").FullName;
         var m=release.File;
+        var dest=Path.Combine(Cache,m.Version);
+        if(LoadCached(m.Version) is {} valid && valid.File==m){
+            Put(CachedVersion,m.Version);
+            staged=dest;
+            return new {restart=true};
+        }
+        Directory.CreateDirectory(Cache);
+        var dir=Path.Combine(Cache,Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
         try {
-            string path=Path.Combine(dir,"next.exe");
+            string path=Path.Combine(dir,Asset);
             using var response=await OpenRelease(DownloadUrl(m.Version,m.Asset),token);
             response.EnsureSuccessStatusCode();
             await using(var src=await response.Content.ReadAsStreamAsync(token))
@@ -106,15 +124,17 @@ public sealed partial class Manager {
             VerifyFile(path,m);
             var version=FileVersionInfo.GetVersionInfo(path);
             if($"{version.FileMajorPart}.{version.FileMinorPart}.{version.FileBuildPart}"!=m.Version)throw new InvalidDataException("程序版本与发行清单不一致。");
-            File.Copy(Self,Path.Combine(dir,"helper.exe"));
             File.WriteAllBytes(Path.Combine(dir,"release.json"),release.Body);
             File.WriteAllBytes(Path.Combine(dir,"release.sig"),release.Signature);
-            staged=dir;
+            if(Directory.Exists(dest))Directory.Move(dest,dest+".invalid-"+Guid.NewGuid().ToString("N"));
+            Directory.Move(dir,dest);
+            Put(CachedVersion,m.Version);
+            staged=dest;
             return new {restart=true};
-        }catch{CleanUpdate(dir);throw;}
+        }catch{if(Directory.Exists(dir))CleanUpdate(dir);throw;}
     }
     static void CleanUpdate(string dir){
-        foreach(var name in new[]{"next.exe","helper.exe","release.json","release.sig"})File.Delete(Path.Combine(dir,name));
+        foreach(var name in new[]{Asset,"next.exe","helper.exe","release.json","release.sig"})File.Delete(Path.Combine(dir,name));
         Directory.Delete(dir);
     }
     static Process Launch(string file,params string[] args) {
@@ -134,7 +154,11 @@ public sealed partial class Manager {
         }
         if(work!=null)throw new InvalidOperationException("正在更新软件。");
         if(action=="restart"&&staged!=null&&available!=null){
-            using var helper=Launch(Path.Combine(staged,"helper.exe"),"--replace-software",Environment.ProcessId.ToString(),Self,available.File.Version);
+            if(staged!=Path.Combine(Cache,available.File.Version)||LoadCached(available.File.Version)?.File!=available.File)
+                throw new InvalidDataException("下载文件已变化，请重新检查更新。");
+            Put(Consent,available.File.Version);
+            if(Composing()||IncompatibleClients(Bin))return new {deferred=true};
+            LaunchCached(available.File);
             ExitForUpdate=true;
             return new {ok=true};
         }
@@ -165,80 +189,115 @@ public sealed partial class Manager {
         }
         foreach(var part in saved)try{File.Delete(part.backup);}catch(IOException){}
     }
-    internal static int ReplaceSoftware(string[] args) {
-        if(args.Length!=4||Path.GetFileName(Self)!="helper.exe")return 2;
-        var dir=Path.GetDirectoryName(Self)!;
-        if(!Path.GetFileName(dir).StartsWith("Miro-Update-")||!Path.IsPathFullyQualified(args[2]))return 2;
-        var target=args[2];
-        if(Hash(target)!=Hash(Self))return 2;
-        try {
-            using var parent=Process.GetProcessById(int.Parse(args[1]));
-            if(!parent.WaitForExit(30000))return 3;
-        }catch(ArgumentException){}
-        try {
-            using var mutex=new Mutex(true,@"Local\MiroPinyin.Manager",out var own);
-            if(!own)throw new IOException("设置程序仍在使用。");
-            var m=VerifyManifest(File.ReadAllBytes(Path.Combine(dir,"release.json")),File.ReadAllBytes(Path.Combine(dir,"release.sig")),"v"+args[3],PublicKey);
-            var file=Path.Combine(dir,"next.exe");
-            VerifyFile(file,m);
-            var manager=new Manager();
-            var targets=new List<string>{target};
-            if(File.Exists(manager.Stable)){
-                var stable=FileVersionInfo.GetVersionInfo(manager.Stable);
-                if(new Version(stable.FileMajorPart,stable.FileMinorPart,stable.FileBuildPart)>ParseVersion(m.Version))throw new IOException("后台程序已是更高版本。");
-                targets.Add(manager.Stable);
-            }
-            ReplaceCopies(file,targets,m,()=>{
-                using var verify=Launch(target,"--verify-software",m.Version);
-                verify.WaitForExit();
-                if(verify.ExitCode!=0)throw new IOException("新版自检或智能配置升级失败。");
-            });
-        }catch(Exception e){
-            System.Windows.MessageBox.Show("更新未完成："+e.Message,"Miro 拼音");
-            return 4;
-        }finally{
-            if(File.Exists(target))Launch(target,"--updated",Environment.ProcessId.ToString(),dir).Dispose();
-        }
-        return 0;
-    }
-    internal static void FinishUpdate(string[] args){
-        if(args.Length!=3)return;
+    internal static bool FinishUpdate(string[] args){
+        if(args.Length!=3||Preview||!int.TryParse(args[1],out var pid))return false;
         var dir=Path.GetFullPath(args[2]);
         if(!string.Equals(Path.GetDirectoryName(dir),Path.TrimEndingDirectorySeparator(Path.GetTempPath()),StringComparison.OrdinalIgnoreCase)||
-           !Path.GetFileName(dir).StartsWith("Miro-Update-")||!Directory.Exists(dir)||File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))return;
-        try{using var helper=Process.GetProcessById(int.Parse(args[1]));if(!helper.WaitForExit(5000))return;}catch(ArgumentException){}
+           !Path.GetFileName(dir).StartsWith("Miro-Update-")||!Directory.Exists(dir)||File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))return false;
+        try{using var helper=Process.GetProcessById(pid);if(!helper.WaitForExit(30000))return false;}catch(ArgumentException){}
+        var file=VerifyManifest(File.ReadAllBytes(Path.Combine(dir,"release.json")),
+            File.ReadAllBytes(Path.Combine(dir,"release.sig")),"v"+VersionText,PublicKey,true);
+        VerifyFile(Self,file);
         try{CleanUpdate(dir);}catch(IOException){}
+        return true;
     }
+    // v1.5.0 invokes this while holding Local\MiroPinyin.Manager. This is a
+    // package self-check, not permission to edit the old Rime installation.
     internal static int VerifyUpgrade(string[] args) {
-        if(args.Length!=2||args[1]!=VersionText||Preview)return 2;
-        var manager=new Manager();
-        using var zip=Resource();
-        if(zip.GetEntry("lua/miro_lattice.lua")==null||typeof(Manager).Assembly.GetManifestResourceInfo("MiroUI.exe")==null)return 3;
-        var options=manager.Load();
-        if(!manager.Installed||!options.Ice||!options.Smart)return 0;
-        manager.Detect();
-        if(!manager.Ready||!manager.SmartNow)return 4;
-        var backup=manager.Backup(true);
-        var files=ManagedScripts.Select(x=>"lua/"+x+".lua").Append("miro_rank.tsv").Append(Lexicon).Append("rime_ice.custom.yaml");
-        var added=files.Where(x=>!File.Exists(manager.Safe(x))).ToList();
+        if(args.Length!=2||args[1]!=VersionText||Preview||string.IsNullOrEmpty(PublicKey))return 2;
+        var tmp=Directory.CreateTempSubdirectory("Miro-Test-verify-");
         try{
-            foreach(var key in ManagedScripts){var name="lua/"+key+".lua";Put(manager.Safe(name),Text(zip,name));}
-            Put(manager.Safe("miro_rank.tsv"),string.Join("\n",Text(zip,"miro_rank.tsv").Split('\n').Where(s=>s.Contains('\t')&&options.Groups.Contains(s.Split('\t')[0])).Select(s=>s[(s.IndexOf('\t')+1)..])));
-            var patch=ReadPatch(manager.Safe("rime_ice.custom.yaml"));
-            const string hook="engine/processors/@before 0";
-            if(patch[hook]!=null&&patch[hook]!.ToString()!="lua_processor@*miro_next")throw new InvalidDataException("自定义按键处理器冲突。");
-            patch[hook]="lua_processor@*miro_next";
-            patch["miro/predict"]=options.Predict;
-            manager.ConfigureCollection(patch,true);
-            Put(manager.Safe("rime_ice.custom.yaml"),Patch(patch));
-            manager.BuildLexicon();manager.Deploy();
-            if(!manager.SmartNow||!File.ReadAllText(manager.Schema).Contains("lua_filter@*miro_rank"))throw new IOException();
-            manager.Note("已更新至 "+VersionText+"，智能配置已升级。");
+            ExtractRuntime(tmp.FullName);
+            using var zip=Resource();
+            if(zip.GetEntry("lua/miro_lattice.lua")==null||typeof(Manager).Assembly.GetManifestResourceInfo("MiroUI.exe")==null)return 3;
+            // The old helper discards its .bak files on success. Preserve only
+            // the known, published 1.5.0 binary, never an arbitrary neighbour.
+            string saved=Path.Combine(LegacyHome,"recovery","1.5.0",Asset);
+            if(!File.Exists(saved)){
+                foreach(var f in Directory.EnumerateFiles(Path.GetDirectoryName(Self)!,Path.GetFileName(Self)+".*.bak")){
+                    if(new FileInfo(f).Length!=117712376||Hash(f)!="7D54CF9C5950B7B021E4C97C8DF909E81B5DA86510E993DB1D8752146E54FDAB")continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
+                    File.Copy(f,saved);break;
+                }
+            }
             return 0;
-        }catch{
-            foreach(var key in added)File.Delete(manager.Safe(key));
-            manager.ExtractSnapshot(backup);manager.Deploy();return 5;
+        }finally{tmp.Delete(true);}
+    }
+
+    Release? LoadCached(string version){
+        try{
+            ParseVersion(version);
+            var dir=Path.Combine(Cache,version);
+            if(!Directory.Exists(dir)||File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))return null;
+            byte[] body=File.ReadAllBytes(Path.Combine(dir,"release.json")),sig=File.ReadAllBytes(Path.Combine(dir,"release.sig"));
+            var m=VerifyManifest(body,sig,"v"+version,releaseKey,current:installedVersion);
+            VerifyFile(Path.Combine(dir,Asset),m);
+            return new(m,body,sig);
+        }catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or CryptographicException or FormatException){
+            return null;
         }
+    }
+    internal object? CachedUpdate(){
+        if(Testing||!File.Exists(CachedVersion))return null;
+        var found=LoadCached(File.ReadAllText(CachedVersion));
+        if(found==null)return null;
+        available=found;
+        return new {available=true,downloaded=true,version=found.File.Version,size=found.File.Size,notes="已下载并校验，确认安装后自动保留设置。"};
+    }
+    void LaunchCached(Manifest m){
+        var file=Path.Combine(Cache,m.Version,Asset);
+        using var held=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read);
+        VerifyFile(file,m);
+        using var process=Launch(file,"--apply-release",Environment.ProcessId.ToString());
+    }
+    static bool IdleForDownload(){
+        var input=new LastInput{Size=8};
+        return SHQueryUserNotificationState(out int state)==0&&state==5&&GetLastInputInfo(ref input)
+            &&unchecked((uint)Environment.TickCount-input.Tick)>=60000&&!Composing();
+    }
+    internal async Task<string?> BackgroundCheck(){
+        if(Testing||!Installed||!Ready||string.IsNullOrEmpty(PublicKey)||!IdleForDownload()||File.Exists(Journal))return null;
+        if(File.Exists(Consent)&&!IncompatibleClients(Bin)&&LoadCached(File.ReadAllText(Consent)) is {} approved){
+            LaunchCached(approved.File);
+            return null;
+        }
+        return await CheckDaily(IdleForDownload);
+    }
+    async Task<string?> CheckDaily(Func<bool> canDownload){
+        if(File.Exists(LastCheck)&&File.GetLastWriteTimeUtc(LastCheck).AddDays(1)>DateTime.UtcNow)return null;
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        await CheckSoftware(timeout.Token);
+        if(available!=null){
+            if(!canDownload())return null;
+            using var download=new CancellationTokenSource(TimeSpan.FromMinutes(20));
+            await StageSoftware(available,download.Token);
+        }
+        Put(LastCheck,DateTime.UtcNow.ToString("O"));
+        if(available==null)return null;
+        string notified=Path.Combine(Home,"notified-release");
+        if(File.Exists(notified)&&File.ReadAllText(notified)==available.File.Version)return null;
+        Put(notified,available.File.Version);
+        return available.File.Version;
+    }
+    internal static void NotifyReady(string version){
+        using var icon=new System.Windows.Forms.NotifyIcon{
+            Icon=System.Drawing.Icon.ExtractAssociatedIcon(Self),
+            Text="Miro 拼音",Visible=true
+        };
+        using var timeout=new System.Windows.Forms.Timer{Interval=15000};
+        icon.BalloonTipClicked+=(_,_)=>{Launch(Self,"--updates").Dispose();System.Windows.Forms.Application.ExitThread();};
+        timeout.Tick+=(_,_)=>System.Windows.Forms.Application.ExitThread();
+        timeout.Start();
+        icon.ShowBalloonTip(10000,"Miro 拼音 "+version,"新版已下载并校验，点击查看并确认安装。",System.Windows.Forms.ToolTipIcon.Info);
+        System.Windows.Forms.Application.Run();
+    }
+    internal bool ApprovedPackage(){
+        if(Preview||!File.Exists(Consent)||File.ReadAllText(Consent)!=VersionText)return false;
+        var dir=Path.Combine(Cache,VersionText);
+        if(!Self.Equals(Path.Combine(dir,Asset),StringComparison.OrdinalIgnoreCase))return false;
+        var m=VerifyManifest(File.ReadAllBytes(Path.Combine(dir,"release.json")),File.ReadAllBytes(Path.Combine(dir,"release.sig")),"v"+VersionText,PublicKey,true);
+        VerifyFile(Self,m);
+        return true;
     }
     internal static void TestSoftware(string dir) {
         var requested=Environment.GetEnvironmentVariable("MIRO_UPDATE_PUBLIC_KEY");
@@ -268,14 +327,6 @@ public sealed partial class Manager {
         signature[0]^=1;
         try{VerifyManifest(bytes,signature,"v99.1.3",pub);throw new Exception("tampered signature accepted");}catch(InvalidDataException){}
         var targets=new[]{"user.test","stable.test"}.Select(p=>Path.Combine(dir,p)).ToArray();
-        var server=Hash(next);
-        var client=Convert.ToHexString(SHA256.HashData(bytes));
-        Put(Path.Combine(dir,WindowReceipt),server+"\n"+client+"\n");
-        if(!MatchesInstalledPair(dir,server,client)||MatchesInstalledPair(dir,client,server)||
-           MatchesInstalledPair(dir,server,server)||MatchesInstalledPair(dir,client,client))
-            throw new Exception("native component pair validation failed");
-        File.Delete(Path.Combine(dir,WindowReceipt));
-        if(MatchesInstalledPair(dir,server,client))throw new Exception("unknown native build accepted");
         foreach(var path in targets)File.WriteAllText(path,"old");
         using(var locked=new FileStream(targets[1],FileMode.Open,FileAccess.Read,FileShare.None)){
             try{ReplaceCopies(next,targets,manifest,()=>{});throw new Exception("locked file replaced");}

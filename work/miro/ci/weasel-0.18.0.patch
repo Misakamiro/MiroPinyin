@@ -1,0 +1,2661 @@
+diff --git a/include/MiroGame.h b/include/MiroGame.h
+new file mode 100644
+--- /dev/null
++++ b/include/MiroGame.h
+@@ -0,0 +1,35 @@
++#pragma once
++
++inline HWND MiroGameWindow() {
++  static const bool game = [] {
++    wchar_t path[MAX_PATH] = {};
++    if (!GetModuleFileNameW(nullptr, path, MAX_PATH) || path[MAX_PATH-1]) return false;
++    const wchar_t* base = wcsrchr(path, L'\\');
++    return base && (!_wcsicmp(base+1,L"cs2.exe") || !_wcsicmp(base+1,L"valorant-win64-shipping.exe"));
++  }();
++  if (!game) return nullptr;
++  HWND hwnd = ::GetForegroundWindow();
++  DWORD pid = 0;
++  ::GetWindowThreadProcessId(hwnd, &pid);
++  return pid == ::GetCurrentProcessId() ? hwnd : nullptr;
++}
++
++inline bool MiroGameArea(HWND hwnd, RECT& area) {
++  if (!hwnd || !::GetClientRect(hwnd,&area) || ::IsRectEmpty(&area)) return false;
++  POINT origin = {};
++  if (!::ClientToScreen(hwnd,&origin)) return false;
++  ::OffsetRect(&area,origin.x,origin.y);
++  return true;
++}
++
++inline RECT MiroGameAnchor(RECT area, RECT caret, bool valid) {
++  if (valid && caret.bottom>=caret.top && caret.bottom-caret.top<128 &&
++      (caret.left || caret.top) && caret.left>=area.left && caret.left<area.right &&
++      caret.top>=area.top && caret.bottom<area.bottom) {
++    if (caret.bottom==caret.top) ++caret.bottom;
++    return caret;
++  }
++  LONG x=area.left+(area.right-area.left)/32;
++  LONG y=area.bottom-(area.bottom-area.top)/6;
++  return RECT{x,y,x+1,y+1};
++}
+diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
+--- a/include/RimeWithWeasel.h
++++ b/include/RimeWithWeasel.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <memory>
+ #include <WeaselIPC.h>
+ #include <WeaselUI.h>
+ #include <map>
+@@ -29,6 +30,9 @@
+   weasel::UIStyle style;
+   RimeStatus status;
+   bool __synced;
++  unsigned miroRevision = 0;
++  std::string miroInput;
++  std::shared_ptr<void> composing;
+   RimeSessionId session_id;
+ };
+ typedef std::map<DWORD, SessionStatus> SessionStatusMap;
+diff --git a/include/WeaselConstants.h b/include/WeaselConstants.h
+--- a/include/WeaselConstants.h
++++ b/include/WeaselConstants.h
+@@ -1,8 +1,8 @@
+ ﻿#pragma once
+ 
+-#define WEASEL_CODE_NAME "Weasel"
+-#define WEASEL_REG_KEY L"Software\\Rime\\Weasel"
+-#define RIME_REG_KEY L"Software\\Rime"
++#define WEASEL_CODE_NAME "MiroPinyin"
++#define WEASEL_REG_KEY L"Software\\MiroPinyin\\Runtime"
++#define RIME_REG_KEY L"Software\\MiroPinyin"
+ 
+ #define STRINGIZE(x) #x
+ #define VERSION_STR(x) STRINGIZE(x)
+diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
+--- a/include/WeaselIPC.h
++++ b/include/WeaselIPC.h
+@@ -6,8 +6,8 @@
+ #include <memory>
+ #include <KeyEvent.h>
+ 
+-#define WEASEL_IPC_WINDOW L"WeaselIPCWindow_1.0"
+-#define WEASEL_IPC_PIPE_NAME L"WeaselNamedPipe"
++#define WEASEL_IPC_WINDOW L"MiroPinyin.IPC.1"
++#define WEASEL_IPC_PIPE_NAME L"MiroPinyin.Pipe.1"
+ 
+ #define WEASEL_IPC_METADATA_SIZE 1024
+ #define WEASEL_IPC_BUFFER_SIZE (4 * 1024)
+@@ -38,6 +38,16 @@
+ // Posted by WeaselTrayIcon to the server window so that Shell_NotifyIcon runs
+ // on the server message thread instead of a pipe worker thread.
+ #define WM_WEASEL_SERVICE_NOTIFY (WEASEL_IPC_LAST_COMMAND + 200)
++
++// Versions are checked once per connection, never on the scoring path.
++constexpr WORD MIRO_PROTOCOL = 1;
++constexpr auto kMiroBusy = L"Local\\MiroPinyin.Composing";
++inline bool MiroBusy() {
++  HANDLE handle = OpenEventW(SYNCHRONIZE, FALSE, kMiroBusy);
++  if (!handle) return GetLastError() != ERROR_FILE_NOT_FOUND;
++  CloseHandle(handle);
++  return true;
++}
+ 
+ namespace weasel {
+ struct PipeMessage {
+@@ -139,7 +149,7 @@
+   // 更新输入位置
+   void UpdateInputPosition(RECT const& rc);
+   // 输入窗口获得焦点
+-  void FocusIn();
++  void FocusIn(DWORD caps = 0);
+   // 输入窗口失去焦点
+   void FocusOut();
+   // 托盤菜單
+diff --git a/include/WeaselIPCData.h b/include/WeaselIPCData.h
+--- a/include/WeaselIPCData.h
++++ b/include/WeaselIPCData.h
+@@ -121,15 +121,22 @@
+ };
+ 
+ struct Context {
++  unsigned miroRevision = 0;
++  std::vector<TextRange> miroMarks;
++  bool miroFallback = false;
+   Context() {}
+   void clear() {
++    miroRevision = 0;
++    miroMarks.clear();
++    miroFallback = false;
+     preedit.clear();
+     aux.clear();
+     cinfo.clear();
+   }
+   bool empty() const { return preedit.empty() && aux.empty() && cinfo.empty(); }
+   bool operator==(const Context& ctx) const {
+-    if (preedit == ctx.preedit && aux == ctx.aux && cinfo == ctx.cinfo)
++    if (miroRevision == ctx.miroRevision && miroFallback == ctx.miroFallback &&
++        preedit == ctx.preedit && aux == ctx.aux && cinfo == ctx.cinfo)
+       return true;
+     return false;
+   }
+diff --git a/include/WeaselUtility.h b/include/WeaselUtility.h
+--- a/include/WeaselUtility.h
++++ b/include/WeaselUtility.h
+@@ -38,7 +38,7 @@
+ inline fs::path WeaselLogPath() {
+   WCHAR _path[MAX_PATH] = {0};
+   // default location
+-  ExpandEnvironmentStringsW(L"%TEMP%\\rime.weasel", _path, _countof(_path));
++  ExpandEnvironmentStringsW(L"%TEMP%\\rime.miropinyin", _path, _countof(_path));
+   fs::path path = fs::path(_path);
+   if (!fs::exists(path)) {
+     fs::create_directories(path);
+@@ -188,17 +188,7 @@
+ std::string GetCustomResource(const char* name, const char* type);
+ 
+ inline std::wstring get_weasel_ime_name() {
+-  LANGID langId = GetUserDefaultUILanguage();
+-
+-  if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL) ||
+-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED) ||
+-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
+-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE) ||
+-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
+-    return L"小狼毫";
+-  } else {
+-    return L"Weasel";
+-  }
++  return L"Miro 拼音";
+ }
+ 
+ inline LONG RegGetStringValue(HKEY key,
+@@ -206,7 +196,7 @@
+                               LPCWSTR lpValue,
+                               std::wstring& value) {
+   TCHAR szValue[MAX_PATH];
+-  DWORD dwBufLen = MAX_PATH;
++  DWORD dwBufLen = sizeof szValue;
+ 
+   LONG lRes = RegGetValue(key, lpSubKey, lpValue, RRF_RT_REG_SZ, NULL, szValue,
+                           &dwBufLen);
+@@ -218,7 +208,7 @@
+ 
+ inline LANGID get_language_id() {
+   std::wstring lang{};
+-  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
++  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\MiroPinyin\\Runtime",
+                         L"Language", lang) == ERROR_SUCCESS) {
+     if (lang == L"chs")
+       return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
+@@ -262,7 +252,7 @@
+ }
+ 
+ inline void LoadWeaselLogLevelFromRegistry() {
+-  constexpr const LPCWSTR key = L"Software\\Rime\\Weasel";
++  constexpr const LPCWSTR key = L"Software\\MiroPinyin\\Runtime";
+   constexpr const LPCWSTR value = L"LogLevel";
+   DWORD type = 0;
+   DWORD data = 0;
+diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
+--- a/RimeWithWeasel/RimeWithWeasel.cpp
++++ b/RimeWithWeasel/RimeWithWeasel.cpp
+@@ -11,12 +11,85 @@
+ #include <vector>
+ #include <regex>
+ #include <rime_api.h>
++#include <fstream>
++#include <chrono>
+ 
+ #define TRANSPARENT_COLOR 0x00000000
+ 
+ using namespace weasel;
+ 
+ static RimeApi* rime_api;
++namespace {
++struct MiroScorer {
++  using Pick = size_t (*)(const char*, const char*);
++  using Clear = void (*)();
++  Pick pick = nullptr;
++  Clear clear = nullptr;
++  bool tried = false;
++  bool ready() {
++    if (tried) return pick != nullptr;
++    tried = true;
++    wchar_t file[MAX_PATH] = {};
++    if (GetModuleFileNameW(nullptr,file,MAX_PATH) >= MAX_PATH) return false;
++    auto path = std::filesystem::path(file).parent_path()/L"miro-lm"/L"miro_lm.dll";
++    auto library = LoadLibraryExW(path.c_str(), nullptr,
++        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++    if (!library) return false;
++    auto load = reinterpret_cast<bool(*)()>(GetProcAddress(library,"miro_load"));
++    clear = reinterpret_cast<Clear>(GetProcAddress(library,"miro_clear"));
++    if (load && clear && load())
++      pick = reinterpret_cast<Pick>(GetProcAddress(library,"miro_pick"));
++    return pick != nullptr;
++  }
++  void reset() { if (clear) clear(); }
++  void rank(RimeSessionId sid) {
++    char pool[4096] = {}, prior[128] = {};
++    if (!pick || !rime_api->get_property(sid,"miro_pool",pool,sizeof(pool))) return;
++    std::string request(pool);
++    const auto split=request.find('|');
++    const auto raw=rime_api->get_input(sid);
++    if (!raw || split==std::string::npos || request.substr(0,split)!=raw) return;
++    rime_api->get_property(sid,"miro_previous",prior,sizeof(prior));
++    auto words=request.substr(split+1);
++    const auto idx=pick(prior,words.c_str());
++    if (!idx || idx>=12) return;
++    std::istringstream stream(words);
++    std::string word;
++    for (size_t i=0;i<=idx;++i) if (!std::getline(stream,word,'|')) return;
++    // Rebuild the Rime menu before sending the response, so Space, number
++    // keys and mouse clicks see exactly the same candidate ordering.
++    rime_api->set_property(sid,"miro_best",(request+"|"+word).c_str());
++    rime_api->set_property(sid,"miro_refresh","1");
++    rime_api->process_key(sid,0xffcd,0);
++    rime_api->set_property(sid,"miro_refresh","");
++  }
++};
++MiroScorer miro;
++void FlushMiroChoices() {
++  // Reuse the UTF-16 directory passed to Rime. Its narrow directory API
++  // can return the Windows code page instead of UTF-8.
++  const auto dir = WeaselUserDataPath();
++  if (!dir.is_absolute()) return;
++  auto path = dir / L"miro_choices.stats";
++  auto pending=path.wstring()+L".pending";
++  if (GetFileAttributesW(pending.c_str())==INVALID_FILE_ATTRIBUTES) return;
++  auto lockPath=path.wstring()+L".lock";
++  HANDLE lock=CreateFileW(lockPath.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,
++                          OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
++  if (lock==INVALID_HANDLE_VALUE) return;
++  std::string a,b;
++  bool publish=false;
++  {
++    std::ifstream oldFile(path),newFile(std::filesystem::path(pending),std::ios::in);
++    publish=std::getline(newFile,b) && !b.empty() &&
++            ((!oldFile && GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES) ||
++             (std::getline(oldFile,a) && a==b));
++  }
++  if (publish)
++    MoveFileExW(pending.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
++  CloseHandle(lock);
++}
++}
+ WeaselSessionId _GenerateNewWeaselSessionId(SessionStatusMap sm, DWORD pid) {
+   if (sm.empty())
+     return (WeaselSessionId)(pid + 1);
+@@ -93,7 +166,7 @@
+   weasel_traits.distribution_name = distribution_name.c_str();
+   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
+   weasel_traits.distribution_version = WEASEL_PRODUCT_VERSION;
+-  weasel_traits.app_name = "rime.weasel";
++  weasel_traits.app_name = "rime.miropinyin";
+   std::string log_dir = WeaselLogPath().u8string();
+   weasel_traits.log_dir = log_dir.c_str();
+   rime_api->setup(&weasel_traits);
+@@ -101,6 +174,7 @@
+ }
+ 
+ void RimeWithWeaselHandler::Initialize() {
++  _putenv_s("MIRO_NATIVE_STATS","1");
+   m_disabled = _IsDeployerRunning();
+   if (m_disabled) {
+     return;
+@@ -149,11 +223,13 @@
+ }
+ 
+ void RimeWithWeaselHandler::Finalize() {
++  miro.reset();
+   m_active_session = 0;
+   m_disabled = true;
+   m_session_status_map.clear();
+   LOG(INFO) << "Finalizing la rime.";
+   rime_api->finalize();
++  FlushMiroChoices();
+ }
+ 
+ DWORD RimeWithWeaselHandler::FindSession(WeaselSessionId ipc_id) {
+@@ -271,8 +347,48 @@
+   if (m_disabled)
+     return FALSE;
+   RimeSessionId session_id = to_session_id(ipc_id);
+-  Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
+-                                       expand_ibus_modifier(keyEvent.mask));
++  auto& current = get_session_status(ipc_id);
++  const auto started=std::chrono::steady_clock::now();
++  const bool letter=keyEvent.keycode>='a' && keyEvent.keycode<='z' && !keyEvent.mask;
++  bool score=false;
++  if (letter && rime_api->get_option(session_id,"miro_local_context") &&
++      !rime_api->get_option(session_id,"ascii_mode")) {
++    char enabled[8]={};
++    rime_api->get_property(session_id,"miro_model",enabled,sizeof(enabled));
++    score=enabled[0]=='1' && miro.ready();
++    if (score) {
++      if (!rime_api->get_option(session_id,"miro_neural"))
++        rime_api->set_option(session_id,"miro_neural",true);
++      rime_api->set_property(session_id,"miro_pool","");
++      rime_api->set_property(session_id,"miro_best","");
++    }
++  }
++  const bool click = (keyEvent.mask & 0xc000) == 0x4000 &&
++                     (keyEvent.keycode & 0xf000) == 0xe000;
++  Bool handled = False;
++  if (click) {
++    const size_t pos = keyEvent.keycode & 0xfff;
++    const char* raw = rime_api->get_input(session_id);
++    if (raw && current.miroRevision == (keyEvent.mask & 0x3fff) &&
++        current.miroInput == raw && pos < current.miroInput.size() &&
++        rime_api->get_option(session_id, "miro_local_context")) {
++      auto selection = current.miroInput + ":" + std::to_string(pos);
++      rime_api->set_property(session_id, "miro_click", selection.c_str());
++      handled = rime_api->process_key(session_id, 0xffcd, 0);
++      rime_api->set_property(session_id, "miro_click", "");
++    }
++  } else {
++    handled = rime_api->process_key(session_id, keyEvent.keycode,
++                                    expand_ibus_modifier(keyEvent.mask));
++  }
++  if (score && handled && std::chrono::steady_clock::now()-started < std::chrono::microseconds(2300)) {
++    RIME_STRUCT(RimeContext, preview);
++    if (rime_api->get_context(session_id,&preview)) {
++      rime_api->free_context(&preview);
++      if (std::chrono::steady_clock::now()-started < std::chrono::microseconds(3000))
++        miro.rank(session_id);
++    }
++  }
+   // vim_mode when keydown only
+   if (!handled && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
+     bool isVimBackInCommandMode =
+@@ -307,6 +423,7 @@
+   if (m_disabled)
+     return;
+   rime_api->clear_composition(to_session_id(ipc_id));
++  get_session_status(ipc_id).composing.reset();
+   _UpdateUI(ipc_id);
+   m_active_session = ipc_id;
+ }
+@@ -318,7 +435,14 @@
+              << ", index = " << index;
+   if (m_disabled)
+     return;
+-  rime_api->select_candidate_on_current_page(to_session_id(ipc_id), index);
++  auto sid = to_session_id(ipc_id);
++  char editing[8] = {};
++  rime_api->get_property(sid, "miro_edit", editing, sizeof(editing));
++  auto raw = rime_api->get_input(sid);
++  if (index < 9 && (editing[0] == '1' || (raw && std::string(raw) == "~")))
++    rime_api->process_key(sid, int('1' + index), 0);
++  else
++    rime_api->select_candidate_on_current_page(sid, index);
+ }
+ 
+ bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
+@@ -346,15 +470,31 @@
+ }
+ 
+ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
++  miro.reset();
+   DLOG(INFO) << "Focus in: ipc_id = " << ipc_id
+              << ", client_caps = " << client_caps;
+   if (m_disabled)
+     return;
++  auto sid = to_session_id(ipc_id);
++  if (sid) {
++    get_session_status(ipc_id).miroInput.clear();
++    rime_api->set_property(sid, "miro_previous", "");
++    rime_api->set_option(sid, "miro_local_context", client_caps == 0x4D13);
++  }
+   _UpdateUI(ipc_id);
+   m_active_session = ipc_id;
+ }
+ 
+ void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
++  miro.reset();
++  if (!m_disabled && ipc_id) {
++    auto sid = to_session_id(ipc_id);
++    if (sid) {
++      get_session_status(ipc_id).miroInput.clear();
++      rime_api->set_option(sid, "miro_local_context", false);
++      rime_api->set_property(sid, "miro_previous", "");
++    }
++  }
+   DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
+   if (m_ui)
+     m_ui->Hide();
+@@ -514,7 +654,7 @@
+ }
+ 
+ bool RimeWithWeaselHandler::_IsDeployerRunning() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"MiroPinyin.Deploy");
+   bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
+   if (hMutex) {
+     CloseHandle(hMutex);
+@@ -695,14 +835,14 @@
+     else if (m_message_value == "failure") {
+       if (GetThreadUILanguage() ==
+           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
+-        tips = L"有錯誤，請查看日誌 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++        tips = L"有錯誤，請查看日誌 %TEMP%\\rime.miropinyin\\rime.miropinyin.*.INFO";
+       else if (GetThreadUILanguage() ==
+                MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
+-        tips = L"有错误，请查看日志 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++        tips = L"有错误，请查看日志 %TEMP%\\rime.miropinyin\\rime.miropinyin.*.INFO";
+       else
+         tips =
+             L"There is an error, please check the logs "
+-            L"%TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++            L"%TEMP%\\rime.miropinyin\\rime.miropinyin.*.INFO";
+     }
+   } else if (m_message_type == "schema") {
+     tips = /*L"【" + */ status.schema_name /* + L"】"*/;
+@@ -755,6 +895,19 @@
+   RimeSessionId session_id = session_status.session_id;
+   RIME_STRUCT(RimeCommit, commit);
+   if (rime_api->get_commit(session_id, &commit)) {
++    FlushMiroChoices();
++    if (rime_api->get_option(session_id, "miro_local_context")) {
++      char prior[128] = {};
++      rime_api->get_property(session_id, "miro_previous", prior, sizeof(prior));
++      std::string text = std::string(prior) + commit.text;
++      if (text.size() > 96) {
++        size_t start = text.size() - 96;
++        while (start < text.size() && (text[start] & 0xc0) == 0x80) ++start;
++        text.erase(0, start);
++      }
++      if (text.find_first_of("\r\n") != std::string::npos) text.clear();
++      rime_api->set_property(session_id, "miro_previous", text.c_str());
++    }
+     actions.push_back("commit");
+     std::wstring commit_text_w = escape_string(u8tow(commit.text));
+     body.append(L"commit=").append(commit_text_w).append(L"\n");
+@@ -766,6 +919,11 @@
+   static const std::wstring Bool_wstring[] = {L"0", L"1"};
+   if (rime_api->get_status(session_id, &status)) {
+     is_composing = !!status.is_composing;
++    const auto active = is_composing ? rime_api->get_input(session_id) : nullptr;
++    if (!active || !*active || !strcmp(active, "~"))
++      session_status.composing.reset();
++    else if (!session_status.composing)
++      session_status.composing.reset(CreateEventW(nullptr, TRUE, TRUE, kMiroBusy), CloseHandle);
+     actions.push_back("status");
+     body.append(L"status.ascii_mode=")
+         .append(Bool_wstring[!!status.is_ascii_mode])
+@@ -796,6 +954,7 @@
+ 
+   RIME_STRUCT(RimeContext, ctx);
+   if (rime_api->get_context(session_id, &ctx)) {
++    session_status.miroInput.clear();
+     bool has_candidates = ctx.menu.num_candidates > 0;
+     CandidateInfo cinfo;
+     if (has_candidates) {
+@@ -810,6 +969,45 @@
+         return std::to_wstring(utf8towcslen(u8str, len));
+       };
+       actions.push_back("ctx");
++      std::string localDisplay;
++      if (session_status.style.preedit_type == UIStyle::COMPOSITION &&
++          rime_api->get_option(session_id, "miro_local_context") &&
++          ctx.composition.preedit && ctx.menu.num_candidates > 0) {
++        char ready[8] = {}, editing[8] = {}, marks[4200] = {};
++        rime_api->get_property(session_id, "miro_ready", ready, sizeof(ready));
++        rime_api->get_property(session_id, "miro_edit", editing, sizeof(editing));
++        auto input = rime_api->get_input(session_id);
++        std::string raw = input ? input : "";
++        std::string shown = ctx.composition.preedit;
++        if (editing[0] == '1') {
++          char surround[8194] = {};
++          rime_api->get_property(session_id, "miro_surround", surround, sizeof(surround));
++          std::string parts = surround;
++          auto divider = parts.find('|');
++          if (divider != std::string::npos &&
++              parts.find_first_not_of(" abcdefghijklmnopqrstuvwxyz|") == std::string::npos) {
++            localDisplay = parts.substr(0,divider) + shown + parts.substr(divider+1);
++            const auto start = static_cast<int>(divider);
++            const int end = start + utf8towcslen(shown.c_str(),(int)shown.size());
++            body.append(u8tow("ctx.preedit=" + escape_string<char>(localDisplay) + '\n'));
++            body.append(u8tow("ctx.preedit.cursor=" + std::to_string(start) + "," +
++                               std::to_string(end) + "," + std::to_string(end) + '\n'));
++          }
++        }
++        shown.erase(std::remove(shown.begin(), shown.end(), ' '), shown.end());
++        if (ready[0] == '1' && editing[0] == 0 && !raw.empty() &&
++            raw.size() <= 4096 && shown == raw &&
++            raw.find_first_not_of("abcdefghijklmnopqrstuvwxyz") == std::string::npos) {
++          session_status.miroInput = raw;
++          session_status.miroRevision = (session_status.miroRevision % 16383) + 1;
++          rime_api->get_property(session_id, "miro_span", marks, sizeof(marks));
++          std::string spans = marks;
++          spans = spans.rfind(raw + "|", 0) == 0 ? spans.substr(raw.size()+1) : "";
++          if (spans.find_first_not_of("0123456789:,") != std::string::npos) spans.clear();
++          body.append(u8tow("ctx.miro=" + std::to_string(session_status.miroRevision) +
++                             "," + spans + "\n"));
++        }
++      }
+       switch (session_status.style.preedit_type) {
+         case UIStyle::PREVIEW: {
+           if (ctx.commit_text_preview) {
+@@ -832,6 +1030,7 @@
+           // no preview, fall back to composition
+         }
+         case UIStyle::COMPOSITION: {
++          if (!localDisplay.empty()) break;
+           body.append(L"ctx.preedit=")
+               .append(escape_string(u8tow(preedit)))
+               .append(L"\n");
+diff --git a/RimeWithWeasel/WeaselUtility.cpp b/RimeWithWeasel/WeaselUtility.cpp
+--- a/RimeWithWeasel/WeaselUtility.cpp
++++ b/RimeWithWeasel/WeaselUtility.cpp
+@@ -5,22 +5,14 @@
+ 
+ fs::path WeaselUserDataPath() {
+   WCHAR _path[MAX_PATH] = {0};
+-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
+-  HKEY hKey;
+-  LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
+-  if (ret == ERROR_SUCCESS) {
+-    DWORD len = sizeof(_path);
+-    DWORD type = 0;
+-    DWORD data = 0;
+-    ret =
+-        RegQueryValueEx(hKey, L"RimeUserDir", NULL, &type, (LPBYTE)_path, &len);
+-    RegCloseKey(hKey);
+-    if (ret == ERROR_SUCCESS && type == REG_SZ && _path[0]) {
+-      return fs::path(_path);
+-    }
++  // The deployer can compile an isolated copy before switching versions.
++  const DWORD size = GetEnvironmentVariableW(L"MIRO_STAGE_DATA", _path, MAX_PATH);
++  if (size) {
++    if (size >= MAX_PATH || !fs::path(_path).is_absolute()) ExitProcess(ERROR_INVALID_NAME);
++    return fs::path(_path);
+   }
+   // default location
+-  ExpandEnvironmentStringsW(L"%AppData%\\Rime", _path, _countof(_path));
++  ExpandEnvironmentStringsW(L"%AppData%\\MiroPinyin\\data", _path, _countof(_path));
+   return fs::path(_path);
+ }
+ 
+diff --git a/WeaselDeployer/Configurator.cpp b/WeaselDeployer/Configurator.cpp
+--- a/WeaselDeployer/Configurator.cpp
++++ b/WeaselDeployer/Configurator.cpp
+@@ -34,7 +34,7 @@
+ }
+ 
+ void PrintDictCliUsage() {
+-  std::wcerr << L"Usage: WeaselDeployer.exe /dict <command> [arguments]\n"
++  std::wcerr << L"Usage: MiroDeployer.exe /dict <command> [arguments]\n"
+              << L"Commands:\n"
+              << L"  list\n"
+              << L"  backup <dict-name>\n"
+@@ -76,7 +76,7 @@
+   weasel_traits.distribution_name = distribution_name.c_str();
+   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
+   weasel_traits.distribution_version = WEASEL_PRODUCT_VERSION;
+-  weasel_traits.app_name = "rime.weasel";
++  weasel_traits.app_name = "rime.miropinyin";
+   std::string log_dir = WeaselLogPath().u8string();
+   weasel_traits.log_dir = log_dir.c_str();
+   RimeApi* rime_api = rime_get_api();
+@@ -148,9 +148,9 @@
+ }
+ 
+ int Configurator::UpdateWorkspace(bool report_errors) {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"MiroPinyin.Deploy");
+   if (!hMutex) {
+-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
++    LOG(ERROR) << "Error creating MiroPinyin.Deploy.";
+     return 1;
+   }
+   if (GetLastError() == ERROR_ALREADY_EXISTS) {
+@@ -167,32 +167,33 @@
+   }
+ 
+   weasel::Client client;
+-  if (client.Connect()) {
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && client.Connect()) {
+     LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+     client.StartMaintenance();
+   }
+ 
++  bool deployed = false;
+   {
+     RimeApi* rime = rime_get_api();
+     // initialize default config, preset schemas
+-    rime->deploy();
++    deployed = rime->deploy();
+     // initialize weasel config
+-    rime->deploy_config_file("weasel.yaml", "config_version");
++    deployed = rime->deploy_config_file("weasel.yaml", "config_version") && deployed;
+   }
+ 
+   CloseHandle(hMutex);  // should be closed before resuming service.
+ 
+-  if (client.Connect()) {
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && client.Connect()) {
+     LOG(INFO) << "Resuming service.";
+     client.EndMaintenance();
+   }
+-  return 0;
++  return deployed ? 0 : 1;
+ }
+ 
+ int Configurator::DictManagement() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"MiroPinyin.Deploy");
+   if (!hMutex) {
+-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
++    LOG(ERROR) << "Error creating MiroPinyin.Deploy.";
+     return 1;
+   }
+   if (GetLastError() == ERROR_ALREADY_EXISTS) {
+@@ -206,7 +207,7 @@
+   }
+ 
+   weasel::Client client;
+-  if (client.Connect()) {
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && client.Connect()) {
+     LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+     client.StartMaintenance();
+   }
+@@ -222,7 +223,7 @@
+ 
+   CloseHandle(hMutex);  // should be closed before resuming service.
+ 
+-  if (client.Connect()) {
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && client.Connect()) {
+     LOG(INFO) << "Resuming service.";
+     client.EndMaintenance();
+   }
+@@ -253,9 +254,9 @@
+     return kDictCliUsageError;
+   }
+ 
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"MiroPinyin.Deploy");
+   if (!hMutex) {
+-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
++    LOG(ERROR) << "Error creating MiroPinyin.Deploy.";
+     return 1;
+   }
+   if (GetLastError() == ERROR_ALREADY_EXISTS) {
+@@ -265,7 +266,7 @@
+   }
+ 
+   weasel::Client client;
+-  if (client.Connect()) {
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && client.Connect()) {
+     LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+     client.StartMaintenance();
+   }
+@@ -334,7 +335,7 @@
+ 
+   CloseHandle(hMutex);  // should be closed before resuming service.
+ 
+-  if (client.Connect()) {
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && client.Connect()) {
+     LOG(INFO) << "Resuming service.";
+     client.EndMaintenance();
+   }
+@@ -342,9 +343,9 @@
+ }
+ 
+ int Configurator::SyncUserData() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"MiroPinyin.Deploy");
+   if (!hMutex) {
+-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
++    LOG(ERROR) << "Error creating MiroPinyin.Deploy.";
+     return 1;
+   }
+   if (GetLastError() == ERROR_ALREADY_EXISTS) {
+@@ -358,7 +359,7 @@
+   }
+ 
+   weasel::Client client;
+-  if (client.Connect()) {
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && client.Connect()) {
+     LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+     client.StartMaintenance();
+   }
+@@ -375,7 +376,7 @@
+ 
+   CloseHandle(hMutex);  // should be closed before resuming service.
+ 
+-  if (client.Connect()) {
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && client.Connect()) {
+     LOG(INFO) << "Resuming service.";
+     client.EndMaintenance();
+   }
+diff --git a/WeaselDeployer/SwitcherSettingsDialog.cpp b/WeaselDeployer/SwitcherSettingsDialog.cpp
+--- a/WeaselDeployer/SwitcherSettingsDialog.cpp
++++ b/WeaselDeployer/SwitcherSettingsDialog.cpp
+@@ -115,9 +115,9 @@
+   HKEY hKey;
+   std::wstring hPath;
+   if (is_wow64())
+-    hPath = _T("Software\\WOW6432Node\\Rime\\Weasel");
++    hPath = _T("Software\\WOW6432Node\\MiroPinyin\\Runtime");
+   else
+-    hPath = _T("Software\\Rime\\Weasel");
++    hPath = _T("Software\\MiroPinyin\\Runtime");
+   LSTATUS ret = RegOpenKey(HKEY_LOCAL_MACHINE, hPath.c_str(), &hKey);
+   if (ret == ERROR_SUCCESS) {
+     WCHAR value[MAX_PATH];
+diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.cpp
+--- a/WeaselDeployer/WeaselDeployer.cpp
++++ b/WeaselDeployer/WeaselDeployer.cpp
+@@ -1,6 +1,10 @@
++#include "stdafx.h"
++#include <WeaselIPC.h>
++#include <msctf.h>
++#include <rime_api.h>
++#include <StringAlgorithm.hpp>
+ // WeaselDeployer.cpp : Defines the entry point for the application.
+ //
+-#include "stdafx.h"
+ #include <WeaselUtility.h>
+ #include <fstream>
+ #include <vector>
+@@ -31,7 +35,7 @@
+                MB_ICONINFORMATION | MB_OK);
+   } else {
+     MessageBox(NULL,
+-               L"Usage: WeaselDeployer.exe [options]\n"
++               L"Usage: MiroDeployer.exe [options]\n"
+                L"/? or /help\t\t- Show this help message\n"
+                L"/deploy\t\t- Update Workspace\n"
+                L"/dict\t\t- Manage dictionary\n"
+@@ -63,6 +67,83 @@
+   FreeConsole();
+ }
+ 
++// Only change profiles explicitly recorded for this account. Never unregister Weasel.
++static int Profiles(const wchar_t* action, UINT mask) {
++  const bool own = IsOption(action, L"/enable-miro") || IsOption(action, L"/disable-miro");
++  CLSID clsid;
++  GUID profile;
++  CLSIDFromString(own ? L"{3C5F0341-A49A-49E9-9BFD-91D58C89C2EC}" :
++                        L"{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}", &clsid);
++  CLSIDFromString(own ? L"{DBF86776-7825-47BA-99D4-6384DDC7E6C0}" :
++                        L"{3D02CAB6-2B8E-4781-BA20-1C9267529467}", &profile);
++  CComPtr<ITfInputProcessorProfiles> profiles;
++  if (FAILED(profiles.CoCreateInstance(CLSID_TF_InputProcessorProfiles))) return 64;
++  const LANGID languages[] = {0x804, 0x404, 0xc04, 0x1404, 0x1004};
++  int enabled = 0;
++  for (int i = 0; i < (own ? 1 : 5); ++i) {
++    BOOL on = FALSE;
++    auto lang = languages[i];
++    if (mask & (1u << i)) {
++      BOOL desired = IsOption(action, L"/enable-miro") || IsOption(action, L"/restore-weasel");
++      // InstallLayoutOrTip applies only to the calling user's language list.
++      WCHAR classText[40] = {}, profileText[40] = {}, tip[96] = {};
++      StringFromGUID2(clsid, classText, _countof(classText));
++      StringFromGUID2(profile, profileText, _countof(profileText));
++      swprintf_s(tip, L"0x%04x:%s%s", lang, classText, profileText);
++      auto input = LoadLibraryExW(L"input.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
++      if (!input) return 66;
++      auto apply = reinterpret_cast<BOOL (WINAPI*)(LPCWSTR, DWORD)>(
++          GetProcAddress(input, "InstallLayoutOrTip"));
++      BOOL changed = apply && apply(tip, desired ? 0 : 1);
++      FreeLibrary(input);
++      if (!changed) return 67;
++      if (profiles->EnableLanguageProfile(clsid, lang, profile, desired) != S_OK ||
++          profiles->IsEnabledLanguageProfile(clsid, lang, profile, &on) != S_OK ||
++          !!on != !!desired) return 65;
++    } else if (profiles->IsEnabledLanguageProfile(clsid, lang, profile, &on) == S_OK && on) {
++      enabled |= 1 << i;
++    }
++  }
++  return IsOption(action, L"/weasel-profiles") ? enabled : 0;
++}
++
++// Run only against an isolated copy. The test must never add a word to a live user database.
++static int Probe() {
++  WCHAR dir[MAX_PATH] = {};
++  auto len = GetEnvironmentVariableW(L"MIRO_STAGE_DATA", dir, MAX_PATH);
++  if (!len || len >= MAX_PATH || !fs::path(dir).is_absolute()) return 1;
++  auto api = rime_get_api();
++  RIME_STRUCT(RimeTraits, traits);
++  auto shared = wtou8(WeaselSharedDataPath().wstring());
++  auto data = wtou8(dir);
++  traits.shared_data_dir = shared.c_str();
++  traits.user_data_dir = data.c_str();
++  traits.log_dir = data.c_str();
++  traits.app_name = "rime.miro.probe";
++  api->setup(&traits);
++  api->initialize(nullptr);
++  auto sid = api->create_session();
++  bool ok = sid && api->select_schema(sid, "rime_ice");
++  if (ok) {
++    api->set_option(sid, "ascii_mode", false);
++    for (char ch : std::string("nihao")) ok = api->process_key(sid, ch, 0) && ok;
++    RIME_STRUCT(RimeContext, ctx);
++    if (api->get_context(sid, &ctx)) {
++      ok = ok && ctx.menu.num_candidates > 0;
++      api->free_context(&ctx);
++    } else ok = false;
++    api->process_key(sid, ' ', 0);
++    RIME_STRUCT(RimeCommit, commit);
++    if (api->get_commit(sid, &commit)) {
++      ok = ok && commit.text && *commit.text;
++      api->free_commit(&commit);
++    } else ok = false;
++  }
++  if (sid) api->destroy_session(sid);
++  api->finalize();
++  return ok ? 0 : 2;
++}
++
+ int wmain(int argc, wchar_t* argv[]) {
+   if (!IsDictionaryCli(argc, argv)) {
+     // The GUI entry points are launched from the tray or Explorer. Detach
+@@ -78,6 +159,17 @@
+   SetThreadLocale(langId);
+ 
+   HRESULT hRes = ::CoInitialize(NULL);
++  if (argc == 2 && IsOption(argv[1], L"/probe")) return Probe();
++  if (argc == 2 && IsOption(argv[1], L"/ready")) {
++    weasel::Client client;
++    if (!client.Connect()) return 1;
++    client.StartSession();
++    return client.Echo() ? 0 : 2;
++  }
++  if (argc == 2 && IsOption(argv[1], L"/weasel-profiles")) return Profiles(argv[1], 0);
++  if (argc == 2 && (IsOption(argv[1], L"/enable-miro") || IsOption(argv[1], L"/disable-miro"))) return Profiles(argv[1], 1);
++  if (argc == 3 && (IsOption(argv[1], L"/disable-weasel") || IsOption(argv[1], L"/restore-weasel")))
++    return Profiles(argv[1], _wtoi(argv[2]));
+   // If you are running on NT 4.0 or higher you can use the following call
+   // instead to make the EXE free threaded. This means that calls come in on a
+   // random RPC thread.
+@@ -97,7 +189,7 @@
+   CreateDirectory(WeaselUserDataPath().c_str(), NULL);
+ 
+   int ret = 0;
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"MiroPinyin.ExclusiveDeploy");
+   if (!hMutex) {
+     ret = 1;
+   } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
+@@ -126,6 +218,8 @@
+     return ShowHelp();
+   }
+ 
++  if (!GetEnvironmentVariableW(L"MIRO_STAGE_DATA", nullptr, 0) && MiroBusy())
++    return ERROR_BUSY;
+   Configurator configurator;
+   configurator.Initialize();
+ 
+diff --git a/WeaselIPC/ContextUpdater.cpp b/WeaselIPC/ContextUpdater.cpp
+--- a/WeaselIPC/ContextUpdater.cpp
++++ b/WeaselIPC/ContextUpdater.cpp
+@@ -23,6 +23,20 @@
+   if (!m_pTarget->p_context || k.size() < 2)
+     return;
+ 
++  if (k[1] == L"miro") {
++    auto ctx = m_pTarget->p_context;
++    std::wistringstream input(value);
++    unsigned rev = 0;
++    if (!(input >> rev) || rev == 0 || rev > 16383) return;
++    ctx->miroRevision = rev;
++    int from, to;
++    wchar_t separator, colon;
++    while (ctx->miroMarks.size() < 2 && input >> separator >> from >> colon >> to) {
++      if (separator != L',' || colon != L':' || from < 0 || to <= from || to > 4096) break;
++      ctx->miroMarks.emplace_back(from, to, -1);
++    }
++    return;
++  }
+   if (k[1] == L"preedit") {
+     _StoreText(m_pTarget->p_context->preedit, k, value);
+     return;
+diff --git a/WeaselIPC/WeaselClientImpl.cpp b/WeaselIPC/WeaselClientImpl.cpp
+--- a/WeaselIPC/WeaselClientImpl.cpp
++++ b/WeaselIPC/WeaselClientImpl.cpp
+@@ -17,7 +17,7 @@
+ // http://stackoverflow.com/questions/557081/how-do-i-get-the-hmodule-for-the-currently-executing-code
+ HMODULE GetCurrentModule() {  // NB: XP+ solution!
+   HMODULE hModule = NULL;
+-  GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
++  GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     (LPCTSTR)GetCurrentModule, &hModule);
+ 
+   return hModule;
+@@ -129,8 +129,7 @@
+   _SendMessage(WEASEL_IPC_UPDATE_INPUT_POS, compressed_rect, session_id);
+ }
+ 
+-void ClientImpl::FocusIn() {
+-  DWORD client_caps = 0; /* TODO */
++void ClientImpl::FocusIn(DWORD client_caps) {
+   _SendMessage(WEASEL_IPC_FOCUS_IN, client_caps, session_id);
+ }
+ 
+@@ -147,7 +146,7 @@
+     return;
+ 
+   _WriteClientInfo();
+-  UINT ret = _SendMessage(WEASEL_IPC_START_SESSION, 0, 0);
++  UINT ret = _SendMessage(WEASEL_IPC_START_SESSION, MAKELONG(MIRO_PROTOCOL, MIRO_PROTOCOL), MIRO_BUILD);
+   session_id = ret;
+ }
+ 
+@@ -248,8 +247,8 @@
+   m_pImpl->UpdateInputPosition(rc);
+ }
+ 
+-void Client::FocusIn() {
+-  m_pImpl->FocusIn();
++void Client::FocusIn(DWORD caps) {
++  m_pImpl->FocusIn(caps);
+ }
+ 
+ void Client::FocusOut() {
+diff --git a/WeaselIPC/WeaselClientImpl.h b/WeaselIPC/WeaselClientImpl.h
+--- a/WeaselIPC/WeaselClientImpl.h
++++ b/WeaselIPC/WeaselClientImpl.h
+@@ -24,7 +24,7 @@
+   bool HighlightCandidateOnCurrentPage(size_t index);
+   bool ChangePage(bool backward);
+   void UpdateInputPosition(RECT const& rc);
+-  void FocusIn();
++  void FocusIn(DWORD caps = 0);
+   void FocusOut();
+   void TrayCommand(UINT menuId);
+   bool GetResponseData(ResponseHandler const& handler);
+diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServerImpl.cpp
+--- a/WeaselIPCServer/WeaselServerImpl.cpp
++++ b/WeaselIPCServer/WeaselServerImpl.cpp
+@@ -77,6 +77,7 @@
+                             WPARAM wParam,
+                             LPARAM lParam,
+                             BOOL& bHandled) {
++  if (MiroBusy()) return ERROR_BUSY;
+   Stop();
+   return 0;
+ }
+@@ -153,7 +154,7 @@
+ }
+ 
+ HWND ServerImpl::Start() {
+-  std::wstring instanceName = L"(WEASEL)Furandōru-Sukāretto-";
++  std::wstring instanceName = L"MiroPinyin.Server.";
+   instanceName += getUsername();
+   HANDLE hMutexOneInstance = ::CreateMutex(NULL, FALSE, instanceName.c_str());
+   bool areYouOK = (::GetLastError() == ERROR_ALREADY_EXISTS ||
+@@ -212,6 +213,9 @@
+                                  DWORD lParam) {
+   if (!m_pRequestHandler)
+     return 0;
++  // Reject an incompatible transport before reading its context payload.
++  if (LOWORD(wParam) > MIRO_PROTOCOL || HIWORD(wParam) < MIRO_PROTOCOL || !lParam)
++    return 0;
+   return m_pRequestHandler->AddSession(
+       reinterpret_cast<LPWSTR>(channel->ReceiveBuffer()),
+       [this](std::wstring& msg) -> bool {
+@@ -244,6 +248,7 @@
+ DWORD ServerImpl::OnShutdownServer(WEASEL_IPC_COMMAND uMsg,
+                                    DWORD wParam,
+                                    DWORD lParam) {
++  if (MiroBusy()) return ERROR_BUSY;
+   Stop();
+   return 0;
+ }
+diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
+--- a/WeaselServer/WeaselServer.cpp
++++ b/WeaselServer/WeaselServer.cpp
+@@ -1,4 +1,4 @@
+-﻿// WeaselServer.cpp : main source file for WeaselServer.exe
++﻿// WeaselServer.cpp : main source file for MiroServer.exe
+ //
+ //	WTL MessageLoop 封装了消息循环. 实现了 getmessage/dispatchmessage....
+ 
+@@ -9,7 +9,6 @@
+ #include <WeaselUI.h>
+ #include <RimeWithWeasel.h>
+ #include <WeaselUtility.h>
+-#include <winsparkle.h>
+ #include <functional>
+ #include <ShellScalingApi.h>
+ #include <WinUser.h>
+@@ -17,6 +16,45 @@
+ #include <atlstr.h>
+ #pragma comment(lib, "Shcore.lib")
+ CAppModule _Module;
++
++// Exercise the native commit path without registering a TIP, starting a
++// server, talking to a live IPC endpoint, or injecting a previous answer.
++static int CheckSegments() {
++  WCHAR dir[MAX_PATH] = {};
++  DWORD len = GetEnvironmentVariableW(L"MIRO_STAGE_DATA", dir, MAX_PATH);
++  fs::path path(dir);
++  if (!len || len >= MAX_PATH || !path.is_absolute() || path.filename() != L"data" ||
++      path.parent_path().filename().wstring().find(L"Miro-Test-") != 0) return 10;
++  weasel::UI ui;
++  RimeWithWeaselHandler service(&ui);
++  service.Initialize();
++  wchar_t request[WEASEL_IPC_BUFFER_LENGTH] = L"session.client_app=miro-test.exe\nsession.client_type=tsf\n.\n";
++  auto id = service.AddSession(request);
++  if (!id) return 11;
++  std::wstring response;
++  auto press = [&](unsigned key) {
++    response.clear();
++    service.ProcessKeyEvent(weasel::KeyEvent(key,0), id, [&](std::wstring& item){
++      response += item;
++      return true;
++    });
++  };
++  auto expect = [&](const std::string& keys, const wchar_t* target) {
++    for (char ch : keys) press(ch);
++    if (!MiroBusy()) return false;
++    press(' ');
++    return !MiroBusy() && response.find(std::wstring(L"commit=")+target+L"\n") != std::wstring::npos;
++  };
++  service.FocusIn(0x4D13, id);
++  service.SetOption(id, "ascii_mode", false);
++  bool ok = expect("zhengzai", L"正在") && expect("da", L"打") && expect("zhed", L"这段");
++  service.FocusOut(0, id);
++  service.FocusIn(0x4D13, id);
++  bool contrast = expect("ni", L"你") && expect("kan", L"看") && expect("zhed", L"这都");
++  service.RemoveSession(id);
++  service.Finalize();
++  return !ok ? 12 : !contrast ? 13 : 0;
++}
+ 
+ int WINAPI _tWinMain(HINSTANCE hInstance,
+                      HINSTANCE /*hPrevInstance*/,
+@@ -63,6 +101,7 @@
+   hRes = _Module.Init(NULL, hInstance);
+   ATLASSERT(SUCCEEDED(hRes));
+ 
++  if (!wcscmp(L"/test-segments", lpstrCmdLine)) return CheckSegments();
+   if (!wcscmp(L"/userdir", lpstrCmdLine)) {
+     CreateDirectory(WeaselUserDataPath().c_str(), NULL);
+     WeaselServerApp::explore(WeaselUserDataPath());
+@@ -87,29 +126,15 @@
+ 
+   // command line option /q stops the running server
+   bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
+-  // restart if already running
++  if (!wcscmp(L"/update", lpstrCmdLine))
++    return WeaselServerApp::check_update() ? 0 : 1;
+   {
+     weasel::Client client;
+-    if (client.Connect())  // try to connect to running server
+-    {
+-      client.ShutdownServer();
+-      if (quit)
+-        return 0;
+-      int retry = 0;
+-      while (client.Connect() && retry < 10) {
+-        client.ShutdownServer();
+-        retry++;
+-        Sleep(50);
+-      }
+-      if (retry >= 10)
+-        return 0;
+-    } else if (quit)
++    if (client.Connect()) {
++      if (quit) client.ShutdownServer();
+       return 0;
+-  }
+-
+-  bool check_updates = !wcscmp(L"/update", lpstrCmdLine);
+-  if (check_updates) {
+-    WeaselServerApp::check_update();
++    }
++    if (quit) return 0;
+   }
+ 
+   CreateDirectory(WeaselUserDataPath().c_str(), NULL);
+diff --git a/WeaselServer/WeaselServerApp.cpp b/WeaselServer/WeaselServerApp.cpp
+--- a/WeaselServer/WeaselServerApp.cpp
++++ b/WeaselServer/WeaselServerApp.cpp
+@@ -21,17 +21,6 @@
+   }
+   LOG(INFO) << "IPC server window started";
+ 
+-  // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
+-  win_sparkle_set_registry_path("Software\\Rime\\Weasel\\Updates");
+-  if (GetThreadUILanguage() ==
+-      MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
+-    win_sparkle_set_lang("zh-TW");
+-  else if (GetThreadUILanguage() ==
+-           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
+-    win_sparkle_set_lang("zh-CN");
+-  else
+-    win_sparkle_set_lang("en");
+-  win_sparkle_init();
+   LOG(INFO) << "creating candidate UI";
+   if (!m_ui.Create(m_server.GetHWnd())) {
+     LOG(ERROR) << "failed to create candidate UI";
+@@ -60,7 +49,6 @@
+   m_handler->Finalize();
+   m_ui.Destroy();
+   tray_icon.RemoveIcon();
+-  win_sparkle_cleanup();
+ 
+   return ret;
+ }
+@@ -70,17 +58,17 @@
+   m_server.AddMenuHandler(ID_WEASELTRAY_QUIT,
+                           [this] { return m_server.Stop() == 0; });
+   m_server.AddMenuHandler(ID_WEASELTRAY_DEPLOY,
+-                          std::bind(execute, dir / L"WeaselDeployer.exe",
++                          std::bind(execute, dir / L"MiroDeployer.exe",
+                                     std::wstring(L"/deploy")));
+   m_server.AddMenuHandler(
+       ID_WEASELTRAY_SETTINGS,
+-      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring()));
++      std::bind(execute, dir / L"MiroPinyin.exe", std::wstring()));
+   m_server.AddMenuHandler(
+       ID_WEASELTRAY_DICT_MANAGEMENT,
+-      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/dict")));
++      std::bind(execute, dir / L"MiroPinyin.exe", std::wstring()));
+   m_server.AddMenuHandler(
+       ID_WEASELTRAY_SYNC,
+-      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/sync")));
++      std::bind(execute, dir / L"MiroDeployer.exe", std::wstring(L"/sync")));
+   m_server.AddMenuHandler(ID_WEASELTRAY_WIKI,
+                           std::bind(open, L"https://rime.im/docs/"));
+   m_server.AddMenuHandler(ID_WEASELTRAY_HOMEPAGE,
+diff --git a/WeaselServer/WeaselServerApp.h b/WeaselServer/WeaselServerApp.h
+--- a/WeaselServer/WeaselServerApp.h
++++ b/WeaselServer/WeaselServerApp.h
+@@ -9,7 +9,6 @@
+ #include <filesystem>
+ #include <functional>
+ #include <memory>
+-#include <winsparkle.h>
+ 
+ #include "WeaselTrayIcon.h"
+ 
+@@ -18,7 +17,7 @@
+ class WeaselServerApp {
+  public:
+   static bool execute(const fs::path& cmd, const std::wstring& args) {
+-    const int show = cmd.filename().wstring() == L"WeaselDeployer.exe"
++    const int show = cmd.filename().wstring() == L"MiroDeployer.exe"
+                          ? SW_HIDE
+                          : SW_SHOWNORMAL;
+     return (uintptr_t)ShellExecuteW(NULL, NULL, cmd.c_str(), args.c_str(), NULL,
+@@ -37,19 +36,7 @@
+   }
+ 
+   static bool check_update() {
+-    // when checked manually, show testing versions too
+-    std::string feed_url = GetCustomResource("ManualUpdateFeedURL", "APPCAST");
+-    std::wstring channel{};
+-    auto ret = RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+-                                 L"UpdateChannel", channel);
+-    if (!ret && channel == L"testing") {
+-      feed_url = GetCustomResource("TestingManualUpdateFeedURL", "APPCAST");
+-    }
+-    if (!feed_url.empty()) {
+-      win_sparkle_set_appcast_url(feed_url.c_str());
+-    }
+-    win_sparkle_check_update_with_ui();
+-    return true;
++    return execute(install_dir() / L"MiroPinyin.exe", L"--updates");
+   }
+ 
+   static fs::path install_dir() {
+diff --git a/WeaselTSF/CandidateList.cpp b/WeaselTSF/CandidateList.cpp
+--- a/WeaselTSF/CandidateList.cpp
++++ b/WeaselTSF/CandidateList.cpp
+@@ -2,18 +2,27 @@
+ 
+ #include "WeaselTSF.h"
+ #include "CandidateList.h"
++#include <MiroGame.h>
+ #include <KeyEvent.h>
+ #include <math.h>
+ 
+ using namespace std;
+ using namespace weasel;
+ 
+-CCandidateList::CCandidateList(com_ptr<WeaselTSF> pTextService)
+-    : _ui(make_unique<UI>()), _tsf(pTextService), _pbShow(TRUE) {
+-  _cRef = 1;
+-}
+-
+-CCandidateList::~CCandidateList() {}
++CCandidateList::CCandidateList()
++    : _ui(make_unique<UI>()), _cRef(1), _pbShow(TRUE) {
++  DllAddRef();
++}
++
++CCandidateList::~CCandidateList() {
++  DllRelease();
++}
++
++// Keep the service only for an active session. A host can retain its
++// ITfUIElement after deactivation, so late callbacks must tolerate detachment.
++void CCandidateList::BindService(WeaselTSF* service) {
++  _tsf = service;
++}
+ 
+ STDMETHODIMP CCandidateList::QueryInterface(REFIID riid, void** ppvObj) {
+   if (ppvObj == nullptr) {
+@@ -97,6 +106,7 @@
+ 
+ STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) {
+   *ppdim = nullptr;
++  if (!_tsf) return E_FAIL;
+   auto pThreadMgr = _tsf->_GetThreadMgr();
+   if (pThreadMgr == nullptr) {
+     return E_FAIL;
+@@ -166,7 +176,7 @@
+ }
+ 
+ STDMETHODIMP CCandidateList::Abort(void) {
+-  _tsf->_AbortComposition(true);
++  if (_tsf) _tsf->_AbortComposition(true);
+   Destroy();
+   return S_OK;
+ }
+@@ -194,7 +204,7 @@
+ }
+ 
+ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
+-  _tsf->_AbortComposition(false);
++  if (_tsf) _tsf->_AbortComposition(false);
+   return E_NOTIMPL;
+ }
+ 
+@@ -233,7 +243,8 @@
+ }
+ 
+ void CCandidateList::DestroyAll() {
+-  // EndUI();
++  _uiStarted = false;
++  _pContextDocument.Release();
+   Show(FALSE);
+   _DisposeUIWindowAll();
+ }
+@@ -284,7 +295,7 @@
+ }
+ 
+ void CCandidateList::StartUI() {
+-  if (_uiStarted)
++  if (!_tsf || _uiStarted)
+     return;
+ 
+   com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+@@ -304,11 +315,12 @@
+   if (!_ui->uiCallback())
+     _ui->SetUICallBack([this](size_t* const sel, size_t* const hov,
+                               bool* const next, bool* const scroll_next) {
+-      _tsf->HandleUICallback(sel, hov, next, scroll_next);
++      if (_tsf) _tsf->HandleUICallback(sel, hov, next, scroll_next);
+     });
+   if (FAILED(pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid)))
+     return;
+   _uiStarted = true;
++  if (MiroGameWindow()) _pbShow = TRUE;
+   // pUIElementMgr->UpdateUIElement(uiid);
+   if (_pbShow) {
+     _ui->style() = _style;
+@@ -449,7 +461,9 @@
+                                  size_t* const hov,
+                                  bool* const next,
+                                  bool* const scroll_next) {
+-  if (sel)
++  if (sel && (*sel & 0x80000000u)) {
++    if (((*sel >> 16) & 0x3fff) == _miroRevision) MiroSelect(*sel & 0xffff);
++  } else if (sel)
+     _SelectCandidateOnCurrentPage(*sel);
+   else if (hov)
+     _HandleMouseHoverEvent(*hov);
+diff --git a/WeaselTSF/Composition.cpp b/WeaselTSF/Composition.cpp
+--- a/WeaselTSF/Composition.cpp
++++ b/WeaselTSF/Composition.cpp
+@@ -1,4 +1,5 @@
+ #include "stdafx.h"
++#include <MiroGame.h>
+ #include "WeaselTSF.h"
+ #include "EditSession.h"
+ #include "ResponseParser.h"
+@@ -157,6 +158,12 @@
+ };
+ 
+ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
++  RECT gameArea = {};
++  bool game = MiroGameArea(MiroGameWindow(),gameArea);
++  auto unavailable = [&]() {
++    if (game) _pTextService->_SetCompositionPosition(MiroGameAnchor(gameArea,{},false));
++    return E_FAIL;
++  };
+   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
+   com_ptr<ITfRange> pRangeComposition;
+   ITfRange* pRange;
+@@ -167,10 +174,10 @@
+ 
+   if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
+                                        (LPVOID*)&pInsertAtSelection)))
+-    return E_FAIL;
++    return unavailable();
+   if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
+-                                     &nSelection)))
+-    return E_FAIL;
++                                     &nSelection)) || !nSelection)
++    return unavailable();
+ 
+   if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
+     pRange->Collapse(ec, TF_ANCHOR_START);
+@@ -180,8 +187,20 @@
+     pRange = selection.range;
+   }
+ 
+-  if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
+-      (rc.left != 0 || rc.top != 0)) {
++  bool valid = _pContextView->GetTextExt(ec,pRange,&rc,&fClipped)==S_OK;
++  if (pRange != selection.range) pRange->Release();
++  selection.range->Release();
++  if (game) {
++    GUITHREADINFO thread = {sizeof(GUITHREADINFO)};
++    if (GetGUIThreadInfo(GetCurrentThreadId(),&thread) && thread.hwndCaret &&
++        GetAncestor(thread.hwndCaret,GA_ROOT)==MiroGameWindow() && thread.rcCaret.bottom>thread.rcCaret.top) {
++      rc=thread.rcCaret;
++      MapWindowPoints(thread.hwndCaret,nullptr,reinterpret_cast<POINT*>(&rc),2);
++      valid=true;
++      fClipped=FALSE;
++    }
++    _pTextService->_SetCompositionPosition(MiroGameAnchor(gameArea,valid?rc:RECT{},valid&&!fClipped));
++  } else if (valid && (rc.left != 0 || rc.top != 0)) {
+     // get the foreground window pos and check if rc from GetTextExt is out of
+     // window
+     if (_enhancedPosition) {
+@@ -212,8 +231,11 @@
+ /* Composition Window Handling */
+ BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
+   com_ptr<ITfContextView> pContextView;
+-  if (pContext->GetActiveView(&pContextView) != S_OK)
++  if (pContext->GetActiveView(&pContextView) != S_OK) {
++    RECT area;
++    if (MiroGameArea(MiroGameWindow(),area)) _SetCompositionPosition(MiroGameAnchor(area,{},false));
+     return FALSE;
++  }
+   com_ptr<CGetTextExtentEditSession> pEditSession;
+   pEditSession.Attach(
+       new CGetTextExtentEditSession(this, pContext, pContextView, _pComposition,
+@@ -275,16 +297,18 @@
+ 
+ STDMETHODIMP CInlinePreeditEditSession::DoEditSession(TfEditCookie ec) {
+   std::wstring preedit = _context->preedit.str;
++  if (!_pTextService->MiroCurrent(_context->miroRevision)) return S_FALSE;
+ 
+   com_ptr<ITfRange> pRangeComposition;
+-  if (_pComposition == nullptr)
++  if (_context->miroRevision && !_pTextService->_IsCurrentComposition(_pComposition))
++    return S_FALSE;
++  if (!_pComposition || _pComposition->GetRange(&pRangeComposition) != S_OK ||
++      !pRangeComposition ||
++      pRangeComposition->SetText(ec, 0, preedit.c_str(),
++                                 static_cast<LONG>(preedit.length())) != S_OK) {
++    _pTextService->MiroInlineFailed(_pContext, *_context);
+     return E_FAIL;
+-  if ((_pComposition->GetRange(&pRangeComposition)) != S_OK)
+-    return E_FAIL;
+-
+-  if ((pRangeComposition->SetText(ec, 0, preedit.c_str(),
+-                                  static_cast<LONG>(preedit.length()))) != S_OK)
+-    return E_FAIL;
++  }
+ 
+   /* TODO: Check the availability and correctness of these values */
+   int sel_cursor = -1;
+@@ -295,8 +319,7 @@
+     }
+   }
+ 
+-  _pTextService->_SetCompositionDisplayAttributes(ec, _pContext,
+-                                                  pRangeComposition);
++  _pTextService->MiroMouse(ec, _pContext, pRangeComposition, *_context);
+ 
+   /* Set caret */
+   LONG cch;
+@@ -321,12 +344,28 @@
+   com_ptr<CInlinePreeditEditSession> pEditSession;
+   pEditSession.Attach(
+       new CInlinePreeditEditSession(this, pContext, _pComposition, context));
+-  if (pEditSession != NULL) {
+-    HRESULT hr;
+-    pContext->RequestEditSession(_tfClientId, pEditSession,
+-                                 TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
++  // TF_S_ASYNC means the host has not run the edit yet. Lack of a mouse
++  // tracker is not evidence that the host failed to display the preedit.
++  HRESULT result = E_FAIL;
++  if (!pEditSession ||
++      FAILED(pContext->RequestEditSession(_tfClientId, pEditSession,
++                                          TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result)) ||
++      FAILED(result)) {
++    MiroInlineFailed(pContext, *context);
++    return FALSE;
+   }
+   return TRUE;
++}
++
++void WeaselTSF::MiroInlineFailed(ITfContext* ctx, weasel::Context& view) {
++  if (!view.miroRevision || !MiroCurrent(view.miroRevision) || !_status.composing ||
++      !_miroFocus || GetFocus() != _miroFocus || ctx != _miroContext ||
++      view.preedit.empty() || !view.aux.empty()) return;
++  MiroUnadvise();
++  view.aux.str = view.preedit.str;
++  view.miroFallback = true;
++  // The position callback can have already published this revision.
++  if (!_hasPendingUI) _UpdateUI(view, _status);
+ }
+ 
+ /* Update Composition */
+@@ -340,10 +379,11 @@
+         _text(text),
+         _pComposition(pComposition) {}
+ 
+-  /* ITfEditSession */
++  ~CInsertTextEditSession() { if (_pending) CloseHandle(_pending); }
+   STDMETHODIMP DoEditSession(TfEditCookie ec);
+ 
+  private:
++  HANDLE _pending = CreateEventW(nullptr, TRUE, TRUE, kMiroBusy);
+   std::wstring _text;
+   com_ptr<ITfComposition> _pComposition;
+ };
+@@ -437,7 +477,60 @@
+ }
+ 
+ void WeaselTSF::_FinalizeComposition() {
++  MiroUnadvise();
++  _miroPreedit.clear();
++  _miroRevision = 0;
+   _pComposition = nullptr;
++}
++
++void WeaselTSF::MiroUnadvise() {
++  if (_miroTracker && _miroCookie != TF_INVALID_COOKIE)
++    _miroTracker->UnadviseMouseSink(_miroCookie);
++  _miroTracker = nullptr;
++  _miroCookie = TF_INVALID_COOKIE;
++}
++
++void WeaselTSF::MiroMouse(TfEditCookie ec, ITfContext* ctx, ITfRange* range,
++                          const weasel::Context& view) {
++  MiroUnadvise();
++  if (!view.miroRevision || !_miroFocus || ctx != _miroContext) {
++    _SetCompositionDisplayAttributes(ec, ctx, range);
++    return;
++  }
++  if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&_miroTracker))) && _miroTracker) {
++    if (_miroTracker->AdviseMouseSink(range, this, &_miroCookie) != S_OK)
++      MiroUnadvise();
++  }
++  _ClearCompositionDisplayAttributes(ec, ctx);
++  for (const auto& mark : view.miroMarks) {
++    com_ptr<ITfRange> segment;
++    if (FAILED(range->Clone(&segment))) continue;
++    LONG shifted = 0;
++    if (FAILED(segment->Collapse(ec, TF_ANCHOR_START)) ||
++        FAILED(segment->ShiftEnd(ec, mark.end, &shifted, nullptr)) || shifted != mark.end ||
++        FAILED(segment->ShiftStart(ec, mark.start, &shifted, nullptr)) || shifted != mark.start) continue;
++    _SetCompositionDisplayAttributes(ec, ctx, segment);
++  }
++}
++
++bool WeaselTSF::MiroSelect(size_t edge) {
++  if (!_miroRevision || !_miroFocus || GetFocus() != _miroFocus ||
++      !_IsComposing() || _pEditSessionContext != _miroContext ||
++      edge >= _miroPreedit.size()) return false;
++  unsigned pos = 0;
++  for (size_t i=0; i<edge; ++i) if (_miroPreedit[i] != L' ') ++pos;
++  if (pos >= 4096) return false;
++  weasel::KeyEvent key(0xe000 | pos, 0x4000 | _miroRevision);
++  if (!m_client.ProcessKeyEvent(key)) return false;
++  _UpdateComposition(_pEditSessionContext);
++  return true;
++}
++
++STDAPI WeaselTSF::OnMouseEvent(ULONG edge, ULONG quadrant, DWORD buttons, BOOL* eaten) {
++  if (!eaten) return E_POINTER;
++  if (quadrant < 2 && edge) --edge;
++  *eaten = (buttons & MK_LBUTTON) && MiroSelect(edge);
++  return S_OK;
+ }
+ 
+ void WeaselTSF::_SetComposition(com_ptr<ITfComposition> pComposition) {
+diff --git a/WeaselTSF/dllmain.cpp b/WeaselTSF/dllmain.cpp
+--- a/WeaselTSF/dllmain.cpp
++++ b/WeaselTSF/dllmain.cpp
+@@ -1,73 +1,9 @@
+-// dllmain.cpp : Defines the entry point for the DLL application.
+ #include "stdafx.h"
+ #include "Globals.h"
+-#include <stdio.h>
+-#include <Windows.h>
+-#include <DbgHelp.h>
+-#include <tchar.h>
+-#include <time.h>
+-#pragma comment(lib, "DbgHelp.lib")
+ 
+-LONG WINAPI _UnhandledExceptionFilter(EXCEPTION_POINTERS* pExceptionPointers) {
+-  TCHAR szFileName[MAX_PATH];
+-  TCHAR szAppName[MAX_PATH];
+-  TCHAR szDllName[MAX_PATH];
+-  DWORD dwProcessId = GetCurrentProcessId();
+-  SYSTEMTIME st;
+-  TCHAR szDateTime[20];  // 用于存储日期时间字符串
+-  // 获取当前系统时间
+-  GetLocalTime(&st);
+-  // 格式化日期时间字符串
+-  _stprintf_s(szDateTime, 20, _T("%04d%02d%02d-%02d%02d%02d"), st.wYear,
+-              st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+-  // 获取应用程序名称
+-  GetModuleFileName(NULL, szAppName, MAX_PATH);
+-  // 从完整路径中提取应用程序名称
+-  TCHAR* pszBaseName = _tcsrchr(szAppName, '\\');
+-  if (pszBaseName) {
+-    pszBaseName++;  // 移过 '\\'
+-  } else {
+-    pszBaseName = szAppName;
+-  }
+-  // 获取当前dll模块的文件名
+-  GetModuleFileName(g_hInst, szDllName, MAX_PATH);
+-  TCHAR* pszDllBaseName = _tcsrchr(szDllName, '\\');
+-  if (pszDllBaseName) {
+-    pszDllBaseName++;  // 移过 '\\'
+-  } else {
+-    pszDllBaseName = szDllName;
+-  }
+-  WCHAR _path[MAX_PATH] = {0};
+-  // default location
+-  ExpandEnvironmentStringsW(L"%TEMP%\\rime.weasel", _path, _countof(_path));
+-  // 构造 dump 文件名：应用程序名称-DLL名称-时间.进程号.dmp
+-  _stprintf_s(szFileName, MAX_PATH, _T("%s\\%s-%s-%s.%lu.dmp"), _path,
+-              pszBaseName, pszDllBaseName, szDateTime, dwProcessId);
+-  HANDLE hDumpFile = CreateFile(szFileName, GENERIC_WRITE, 0, NULL,
+-                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+-  if (hDumpFile != INVALID_HANDLE_VALUE) {
+-    MINIDUMP_EXCEPTION_INFORMATION dumpInfo;
+-    dumpInfo.ExceptionPointers = pExceptionPointers;
+-    dumpInfo.ThreadId = GetCurrentThreadId();
+-    dumpInfo.ClientPointers = TRUE;
+-    MiniDumpWriteDump(GetCurrentProcess(), dwProcessId, hDumpFile,
+-                      MiniDumpNormal, &dumpInfo, NULL, NULL);
+-    CloseHandle(hDumpFile);
+-  }
+-  return EXCEPTION_EXECUTE_HANDLER;
+-}
+-
+-BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID pvReserved) {
+-  switch (dwReason) {
+-    case DLL_PROCESS_ATTACH:
+-      g_hInst = hInstance;
+-      SetUnhandledExceptionFilter(_UnhandledExceptionFilter);
+-      if (!InitializeCriticalSectionAndSpinCount(&g_cs, 0))
+-        return FALSE;
+-      break;
+-    case DLL_PROCESS_DETACH:
+-      DeleteCriticalSection(&g_cs);
+-      break;
+-  }
++// Do not replace the host's process-wide exception filter. Its callback
++// would outlive the input DLL when the host unloads it.
++BOOL APIENTRY DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
++  if (reason == DLL_PROCESS_ATTACH) g_hInst = instance;
+   return TRUE;
+ }
+diff --git a/WeaselTSF/EditSession.cpp b/WeaselTSF/EditSession.cpp
+--- a/WeaselTSF/EditSession.cpp
++++ b/WeaselTSF/EditSession.cpp
+@@ -2,6 +2,39 @@
+ #include "WeaselTSF.h"
+ #include "CandidateList.h"
+ #include "ResponseParser.h"
++#include <initguid.h>
++#include <inputscope.h>
++
++static bool MiroTextScope(ITfContext* context, TfEditCookie cookie, HWND focus) {
++  if (!context || !focus || (GetWindowLongPtr(focus, GWL_STYLE) & ES_PASSWORD)) return false;
++  TF_STATUS status = {};
++  if (FAILED(context->GetStatus(&status)) || (status.dwDynamicFlags & TF_SD_READONLY)) return false;
++  com_ptr<ITfReadOnlyProperty> prop;
++  if (context->GetAppProperty(GUID_PROP_INPUTSCOPE, &prop) != S_OK || !prop) return false;
++  TF_SELECTION sel = {};
++  ULONG count = 0;
++  if (context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &sel, &count) != S_OK || !count) return false;
++  VARIANT value;
++  VariantInit(&value);
++  HRESULT hr = prop->GetValue(cookie, sel.range, &value);
++  sel.range->Release();
++  bool allowed = false;
++  if (hr == S_OK && value.vt == VT_UNKNOWN && value.punkVal) {
++    com_ptr<ITfInputScope> scope;
++    if (SUCCEEDED(value.punkVal->QueryInterface(IID_PPV_ARGS(&scope)))) {
++      InputScope* scopes = nullptr;
++      UINT size = 0;
++      if (scope->GetInputScopes(&scopes, &size) == S_OK && size) {
++        allowed = true;
++        for (UINT idx = 0; idx < size; ++idx)
++          if (scopes[idx] != IS_DEFAULT && scopes[idx] != IS_CHAT && scopes[idx] != IS_SEARCH) allowed = false;
++      }
++      CoTaskMemFree(scopes);
++    }
++  }
++  VariantClear(&value);
++  return allowed;
++}
+ 
+ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
+   // get commit string from server
+@@ -23,6 +56,14 @@
+   }
+   if (ok) {
+     compositionEnded = false;
++    HWND focus = GetFocus();
++    if (_miroContext != _pEditSessionContext || _miroFocus != focus) _ResetMiroContext();
++    if (!MiroTextScope(_pEditSessionContext, ec, focus)) _ResetMiroContext();
++    else if (!_miroFocus) {
++      _miroFocus = focus;
++      _miroContext = _pEditSessionContext;
++      m_client.FocusIn(0x4D13);
++    }
+     if (!commit.empty()) {
+       // For auto-selecting, commit and preedit can both exist.
+       // Commit the old TSF composition. If Rime immediately has a new
+@@ -49,8 +90,23 @@
+     } else if (!_status.composing && _IsComposing()) {
+       _EndComposition(_pEditSessionContext, true);
+     }
++    if (!_miroFocus) context->miroRevision = 0;
++    _miroRevision = context->miroRevision;
++    _miroPreedit = _miroRevision ? context->preedit.str : L"";
++    for (auto& mark : context->miroMarks) {
++      int raw = 0, start = -1, end = -1;
++      for (int i=0; i<static_cast<int>(_miroPreedit.size()); ++i) {
++        if (_miroPreedit[i] == L' ') continue;
++        if (raw == mark.start) start = i;
++        if (++raw == mark.end) { end=i+1; break; }
++      }
++      mark = (start >= 0 && end > start) ? weasel::TextRange(start,end,-1)
++                                         : weasel::TextRange();
++    }
+     if (_IsComposing() && config.inline_preedit) {
+       _ShowInlinePreedit(_pEditSessionContext, context);
++    } else {
++      MiroUnadvise();
+     }
+   }
+ 
+diff --git a/WeaselTSF/Globals.cpp b/WeaselTSF/Globals.cpp
+--- a/WeaselTSF/Globals.cpp
++++ b/WeaselTSF/Globals.cpp
+@@ -5,35 +5,26 @@
+ 
+ LONG g_cRefDll = -1;
+ 
+-CRITICAL_SECTION g_cs;
+ 
+-// {A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}
++// {3C5F0341-A49A-49E9-9BFD-91D58C89C2EC}
+ static const GUID c_clsidTextService = {
+-    0xa3f4cded,
+-    0xb1e9,
+-    0x41ee,
+-    {0x9c, 0xa6, 0x7b, 0x4d, 0xd, 0xe6, 0xcb, 0xa}};
++    0x3c5f0341, 0xa49a, 0x49e9,
++    {0x9b, 0xfd, 0x91, 0xd5, 0x8c, 0x89, 0xc2, 0xec}};
+ 
+-// {3D02CAB6-2B8E-4781-BA20-1C9267529467}
++// {DBF86776-7825-47BA-99D4-6384DDC7E6C0}
+ static const GUID c_guidProfile = {
+-    0x3d02cab6,
+-    0x2b8e,
+-    0x4781,
+-    {0xba, 0x20, 0x1c, 0x92, 0x67, 0x52, 0x94, 0x67}};
++    0xdbf86776, 0x7825, 0x47ba,
++    {0x99, 0xd4, 0x63, 0x84, 0xdd, 0xc7, 0xe6, 0xc0}};
+ 
+-// {341F9E3A-B8AD-499D-936C-48701E329FB2}
++// {6063DEBD-2D0D-448B-8C93-695A105C9672}
+ static const GUID c_guidLangBarItemButton = {
+-    0x341f9e3a,
+-    0xb8ad,
+-    0x499d,
+-    {0x93, 0x6c, 0x48, 0x70, 0x1e, 0x32, 0x9f, 0xb2}};
++    0x6063debd, 0x2d0d, 0x448b,
++    {0x8c, 0x93, 0x69, 0x5a, 0x10, 0x5c, 0x96, 0x72}};
+ 
+-// {2AC87E79-3260-4B32-9DEA-F8390976C20B}
++// {213866FC-30A5-4848-8BA5-D7D8BAE496EE}
+ static const GUID c_guidDisplayAttributeInput = {
+-    0x2ac87e79,
+-    0x3260,
+-    0x4b32,
+-    {0x9d, 0xea, 0xf8, 0x39, 0x09, 0x76, 0xc2, 0x0b}};
++    0x213866fc, 0x30a5, 0x4848,
++    {0x8b, 0xa5, 0xd7, 0xd8, 0xba, 0xe4, 0x96, 0xee}};
+ 
+ #ifdef WEASEL_USING_OLDER_TSF_SDK
+ 
+diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
+--- a/WeaselTSF/KeyEventSink.cpp
++++ b/WeaselTSF/KeyEventSink.cpp
+@@ -9,9 +9,13 @@
+ static int keyCountToSimulate = 0;
+ 
+ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
++  if (_miroFocus && (GetFocus() != _miroFocus || wParam == VK_RETURN ||
++      wParam == VK_TAB || (!_IsComposing() && (wParam == VK_ESCAPE ||
++      wParam == VK_BACK || (wParam >= VK_PRIOR && wParam <= VK_DOWN))))) _ResetMiroContext();
+   // when _IsKeyboardDisabled don't eat the key,
+   // when keyboard closable and keyboard closed, don't eat the key
+   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
++    _ResetMiroContext();
+     *pfEaten = FALSE;
+     return;
+   }
+@@ -63,6 +67,7 @@
+ }
+ 
+ STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
++  _ResetMiroContext();
+   if (fForeground)
+     m_client.FocusIn();
+   else {
+diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
+--- a/WeaselTSF/LanguageBar.cpp
++++ b/WeaselTSF/LanguageBar.cpp
+@@ -35,14 +35,9 @@
+ }
+ 
+ static LPCWSTR GetWeaselRegName() {
+-  LPCWSTR WEASEL_REG_NAME_;
+-  if (is_wow64())
+-    WEASEL_REG_NAME_ = L"Software\\WOW6432Node\\Rime\\Weasel";
+-  else
+-    WEASEL_REG_NAME_ = L"Software\\Rime\\Weasel";
+-
+-  return WEASEL_REG_NAME_;
+-}
++  return L"Software\\MiroPinyin\\Runtime";
++}
++
+ 
+ static bool open(const std::wstring& path) {
+   return (uintptr_t)ShellExecuteW(NULL, L"open", path.c_str(), NULL, NULL,
+@@ -301,7 +296,7 @@
+                             L"WeaselRoot", dir) == ERROR_SUCCESS) {
+         if (wID == ID_WEASELTRAY_RERUN_SERVICE) {
+           std::thread th([dir]() {
+-            ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
++            ShellExecuteW(NULL, L"open", (dir + L"\\MiroServer.exe").c_str(),
+                           NULL, dir.c_str(), SW_HIDE);
+           });
+           th.detach();
+@@ -310,11 +305,11 @@
+       }
+       break;
+     case ID_WEASELTRAY_USERCONFIG:
+-      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+-                                   L"RimeUserDir", dir)) ||
++      if ((RegGetStringValue(HKEY_CURRENT_USER, L"Software\\MiroPinyin\\Runtime",
++                                   L"RimeUserDir", dir) != ERROR_SUCCESS) ||
+           dir.empty()) {
+         WCHAR _path[MAX_PATH] = {0};
+-        ExpandEnvironmentStringsW(L"%AppData%\\Rime", _path, _countof(_path));
++        ExpandEnvironmentStringsW(L"%AppData%\\MiroPinyin\\data", _path, _countof(_path));
+         dir = std::wstring(_path);
+       }
+       if (!dir.empty() && fs::exists(dir))
+diff --git a/WeaselTSF/Register.cpp b/WeaselTSF/Register.cpp
+--- a/WeaselTSF/Register.cpp
++++ b/WeaselTSF/Register.cpp
+@@ -18,25 +18,9 @@
+   CComPtr<ITfInputProcessorProfileMgr> pInputProcessorProfileMgr;
+   CHECK_HR(pInputProcessorProfileMgr.CoCreateInstance(
+       CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL));
+-  WCHAR szProfile[100];
+-  std::wstring profile{};
+-  DWORD dwSize = GetEnvironmentVariable(L"TEXTSERVICE_PROFILE", szProfile,
+-                                        ARRAYSIZE(szProfile));
+-  if (dwSize > 0) {
+-    profile = szProfile;
+-  }
+-  BOOL hansEnable = (profile == L"hans");
+-  BOOL hantEnable = (profile == L"hant");
+-  BOOL hkEnable = (profile == L"hongkong");
+-  BOOL macauEnable = (profile == L"macau");
+-  BOOL sgEnable = (profile == L"singapore");
+-  // fallback hans enable
+-  hansEnable = hansEnable || (!hantEnable && !hansEnable && !hkEnable &&
+-                              !macauEnable && !sgEnable);
+-
+   const auto text_service_desc = get_weasel_ime_name();
+   const WCHAR* text_service_desc_str = text_service_desc.c_str();
+-  ULONG text_service_desc_len = text_service_desc.size() * sizeof(wchar_t);
++  ULONG text_service_desc_len = static_cast<ULONG>(text_service_desc.size());
+ 
+   WCHAR achIconFile[MAX_PATH];
+   ULONG cchIconFile =
+@@ -49,11 +33,7 @@
+         NULL, 0, enable, 0);
+   };
+ 
+-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANS, hansEnable));
+-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANT, hantEnable));
+-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HONGKONG, hkEnable));
+-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_MACAU, macauEnable));
+-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_SINGAPORE, sgEnable));
++  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANS, FALSE));
+ #undef CHECK_HR
+ 
+   return TRUE;
+diff --git a/WeaselTSF/ThreadMgrEventSink.cpp b/WeaselTSF/ThreadMgrEventSink.cpp
+--- a/WeaselTSF/ThreadMgrEventSink.cpp
++++ b/WeaselTSF/ThreadMgrEventSink.cpp
+@@ -12,6 +12,7 @@
+ STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
+                                    ITfDocumentMgr* pDocMgrPrevFocus) {
+   _InitTextEditSink(pDocMgrFocus);
++  if (pDocMgrFocus != pDocMgrPrevFocus) _ResetMiroContext();
+ 
+   com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
+   com_ptr<ITfContext> pTfContext = _GetUIContextDocument();
+@@ -28,10 +29,12 @@
+ }
+ 
+ STDMETHODIMP WeaselTSF::OnPushContext(ITfContext* pContext) {
++  _ResetMiroContext();
+   return S_OK;
+ }
+ 
+ STDMETHODIMP WeaselTSF::OnPopContext(ITfContext* pContext) {
++  _ResetMiroContext();
+   return S_OK;
+ }
+ 
+diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
+--- a/WeaselTSF/WeaselTSF.cpp
++++ b/WeaselTSF/WeaselTSF.cpp
+@@ -20,6 +20,14 @@
+ }
+ 
+ WeaselTSF::WeaselTSF() {
++  // Two preview packages may have the same version but different DLLs.
++  WCHAR module[MAX_PATH] = {};
++  DWORD len = GetModuleFileNameW(g_hInst, module, MAX_PATH);
++  if (len && len < MAX_PATH) {
++    auto id = fs::path(module).parent_path().parent_path().filename().wstring();
++    std::wstring marker = L"Local\\MiroPinyin.Client." + id;
++    _miroBuild = CreateEventW(nullptr, TRUE, TRUE, marker.c_str());
++  }
+   _cRef = 1;
+ 
+   _dwThreadMgrEventSinkCookie = TF_INVALID_COOKIE;
+@@ -32,12 +40,13 @@
+ 
+   _fCUASWorkaroundTested = _fCUASWorkaroundEnabled = FALSE;
+ 
+-  _cand = new CCandidateList(this);
++  _cand.Attach(new CCandidateList());
+ 
+   DllAddRef();
+ }
+ 
+ WeaselTSF::~WeaselTSF() {
++  if (_miroBuild) CloseHandle(_miroBuild);
+   DllRelease();
+ }
+ 
+@@ -56,6 +65,8 @@
+     *ppvObject = (ITfThreadMgrEventSink*)this;
+   else if (IsEqualIID(riid, IID_ITfTextEditSink))
+     *ppvObject = (ITfTextEditSink*)this;
++  else if (IsEqualIID(riid, IID_ITfMouseSink))
++    *ppvObject = (ITfMouseSink*)this;
+   else if (IsEqualIID(riid, IID_ITfTextLayoutSink))
+     *ppvObject = (ITfTextLayoutSink*)this;
+   else if (IsEqualIID(riid, IID_ITfKeyEventSink))
+@@ -97,7 +108,10 @@
+ }
+ 
+ STDMETHODIMP WeaselTSF::Deactivate() {
+-  m_client.EndSession();
++  if (!_pThreadMgr) return S_OK;
++  _ResetMiroContext();
++  m_client.Disconnect();
++  _cand->EndUI();
+ 
+   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
+ 
+@@ -110,13 +124,14 @@
+ 
+   _UninitCompartment();
+ 
+-  _UninitThreadMgrEventSink();
++  _UninitThreadFocusSink();
+ 
+   _pThreadMgr = NULL;
+ 
+   _tfClientId = TF_CLIENTID_NULL;
+ 
+   _cand->DestroyAll();
++  _cand->BindService(nullptr);
+ 
+   return S_OK;
+ }
+@@ -128,6 +143,8 @@
+   com_ptr<ITfDocumentMgr> pDocMgrFocus;
+   _activateFlags = dwFlags;
+ 
++  if (!pThreadMgr) return E_INVALIDARG;
++  _cand->BindService(this);
+   _pThreadMgr = pThreadMgr;
+   _tfClientId = tfClientId;
+ 
+@@ -173,7 +190,7 @@
+ 
+ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+   std::wstring _ToggleImeOnOpenClose{};
+-  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\MiroPinyin\\Runtime",
+                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
+   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
+   if (m_client.Echo()) {
+@@ -200,11 +217,11 @@
+   return TRUE;
+ }
+ void WeaselTSF::_UninitThreadFocusSink() {
++  if (_dwThreadFocusSinkCookie == TF_INVALID_COOKIE) return;
+   com_ptr<ITfSource> pSource;
+-  if (FAILED(_pThreadMgr->QueryInterface(&pSource)))
+-    return;
+-  if (FAILED(pSource->UnadviseSink(_dwThreadFocusSinkCookie)))
+-    return;
++  if (SUCCEEDED(_pThreadMgr->QueryInterface(&pSource)))
++    pSource->UnadviseSink(_dwThreadFocusSinkCookie);
++  _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
+ }
+ 
+ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
+@@ -225,6 +242,7 @@
+ }
+ 
+ void WeaselTSF::_Reconnect() {
++  _ResetMiroContext();
+   m_client.Disconnect();
+   m_client.Connect(NULL);
+   m_client.StartSession();
+@@ -242,34 +260,12 @@
+     _Reconnect();
+     retry++;
+     if (retry >= 6) {
+-      HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
+-      const auto count_server_process = []() -> int {
+-        int count = 0;
+-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+-        if (snap == INVALID_HANDLE_VALUE)
+-          return 0;
+-        PROCESSENTRY32 pe;
+-        pe.dwSize = sizeof(pe);
+-        if (Process32First(snap, &pe)) {
+-          do {
+-            if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0)
+-              count++;
+-          } while (Process32Next(snap, &pe));
+-        }
+-        CloseHandle(snap);
+-        return count;
+-      };
+-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS &&
+-          !count_server_process()) {
+-        std::wstring dir = _GetRootDir();
+-        std::thread th([dir, this]() {
+-          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
++      HANDLE hMutex = CreateMutex(NULL, TRUE, L"MiroPinyin.ExclusiveDeploy");
++      if (hMutex && GetLastError() != ERROR_ALREADY_EXISTS && !m_client.Echo()) {
++        auto dir = _GetRootDir();
++        if (!dir.empty())
++          ShellExecuteW(NULL, L"open", (dir + L"\\MiroServer.exe").c_str(),
+                         NULL, dir.c_str(), SW_HIDE);
+-          // wait 500ms, then reconnect
+-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
+-          _Reconnect();
+-        });
+-        th.detach();
+       }
+       if (hMutex) {
+         CloseHandle(hMutex);
+diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
+--- a/WeaselTSF/WeaselTSF.h
++++ b/WeaselTSF/WeaselTSF.h
+@@ -11,6 +11,7 @@
+ class WeaselTSF : public ITfTextInputProcessorEx,
+                   public ITfThreadMgrEventSink,
+                   public ITfTextEditSink,
++                  public ITfMouseSink,
+                   public ITfTextLayoutSink,
+                   public ITfKeyEventSink,
+                   public ITfCompositionSink,
+@@ -50,6 +51,12 @@
+                          ITfEditRecord* pEditRecord);
+ 
+   /* ITfTextLayoutSink */
++  STDMETHODIMP OnMouseEvent(ULONG edge, ULONG quadrant, DWORD buttons, BOOL* eaten);
++  void MiroMouse(TfEditCookie ec, ITfContext* ctx, ITfRange* range,
++                 const weasel::Context& view);
++  void MiroUnadvise();
++  void MiroInlineFailed(ITfContext* ctx, weasel::Context& view);
++  bool MiroCurrent(unsigned revision) const { return revision == _miroRevision; }
+   STDMETHODIMP OnLayoutChange(ITfContext* pContext,
+                               TfLayoutCode lcode,
+                               ITfContextView* pContextView);
+@@ -210,6 +217,22 @@
+   BOOL _fTestKeyDownPending, _fTestKeyUpPending;
+ 
+   com_ptr<ITfContext> _pEditSessionContext;
++  com_ptr<ITfContext> _miroContext;
++  HWND _miroFocus = nullptr;
++  HANDLE _miroBuild = nullptr;
++  com_ptr<ITfMouseTracker> _miroTracker;
++  DWORD _miroCookie = TF_INVALID_COOKIE;
++  std::wstring _miroPreedit;
++  unsigned _miroRevision = 0;
++  bool MiroSelect(size_t edge);
++  void _ResetMiroContext() {
++    MiroUnadvise();
++    _miroRevision = 0;
++    _miroPreedit.clear();
++    if (_miroFocus) m_client.FocusOut();
++    _miroFocus = nullptr;
++    _miroContext = nullptr;
++  }
+   std::wstring _editSessionText;
+ 
+   com_ptr<CCompartmentEventSink> _pKeyboardCompartmentSink;
+diff --git a/WeaselUI/HorizontalLayout.cpp b/WeaselUI/HorizontalLayout.cpp
+--- a/WeaselUI/HorizontalLayout.cpp
++++ b/WeaselUI/HorizontalLayout.cpp
+@@ -1,5 +1,6 @@
+ #include "HorizontalLayout.h"
+ #include <vector>
++#include <cmath>
+ 
+ using namespace weasel;
+ 
+@@ -9,6 +10,19 @@
+ 
+   /* calc mark_text sizes */
+   int base_offset = _CalcMarkMetrics(false);
++  const bool toolbar = _pageEnabled && candidates_count && _style.inline_preedit &&
++                       _style.layout_type == UIStyle::LAYOUT_HORIZONTAL;
++  const auto dp = [&](int x) { return (int)std::lround(x * _pD2D->m_dpiScaleLayout); };
++  // Match the original 3-DIP gap between highlighted cells. Distribute
++  // spare spacing inside each cell without moving the row on selection.
++  const int spare = toolbar && _style.mark_text.empty()
++      ? MAX(0, MIN(dp(14), _style.candidate_spacing - 2 * _style.hilite_padding_x - dp(3)))
++      : 0;
++  const int labelInset = MIN(spare, dp(2));
++  const int textInset = MIN(spare - labelInset, dp(5));
++  const int tail = spare - labelInset - textInset;
++  const auto lead = [&](int i) { return spare ? labelInset : (id == i ? base_offset : 0); };
++  if (toolbar) height += _style.border;
+ 
+   // calc page indicator
+   int pgw = 0, pgh = 0;
+@@ -37,9 +51,8 @@
+     for (auto i = 0; i < candidates_count && i < MAX_CANDIDATES_COUNT; ++i) {
+       int current_cand_width = 0;
+       if (i > 0)
+-        w += _style.candidate_spacing;
+-      if (id == i)
+-        w += base_offset;
++        w += _style.candidate_spacing - spare;
++      w += lead(i);
+       /* Label */
+       const auto& labelSize = _candidateLabelSizes[i];
+       _candidateLabelRects[i].SetRect(w, height, w + labelSize.cx,
+@@ -48,12 +61,12 @@
+       current_cand_width += labelSize.cx;
+ 
+       /* Text */
+-      w += _style.hilite_spacing;
++      w += _style.hilite_spacing + textInset;
+       const auto& textSize = _candidateTextSizes[i];
+       _candidateTextRects[i].SetRect(w, height, w + textSize.cx,
+                                      height + textSize.cy);
+       w += textSize.cx;
+-      current_cand_width += (textSize.cx + _style.hilite_spacing);
++      current_cand_width += (textSize.cx + _style.hilite_spacing + textInset);
+ 
+       /* Comment */
+       bool cmtFontNotTrans =
+@@ -69,17 +82,18 @@
+       } else /* Used for highlighted candidate calculation below */
+         _candidateCommentRects[i].SetRect(w, height, w, height + textSize.cy);
+ 
+-      int base_left = (i == id) ? _candidateLabelRects[i].left - base_offset
+-                                : _candidateLabelRects[i].left;
++      int base_left = _candidateLabelRects[i].left - lead(i);
++      w += tail;
++      current_cand_width += tail;
+       // if not the first candidate of current row, and current candidate's
+       // right > _style.max_width
+       if (_style.max_width > 0 && (base_left > real_margin_x + offsetX) &&
+-          (_candidateCommentRects[i].right - offsetX + real_margin_x >
++          (_candidateCommentRects[i].right + tail - offsetX + real_margin_x >
+            _style.max_width)) {
+         // max_width_of_rows current row
+         max_width_of_rows =
+-            MAX(max_width_of_rows, _candidateCommentRects[i - 1].right);
+-        w = offsetX + real_margin_x + (i == id ? base_offset : 0);
++            MAX(max_width_of_rows, _candidateCommentRects[i - 1].right + tail);
++        w = offsetX + real_margin_x + lead(i);
+         int ofx = w - _candidateLabelRects[i].left;
+         int ofy = height_of_rows[row_cnt] + _style.candidate_spacing;
+         // offset rects to next row
+@@ -89,7 +103,7 @@
+         // max width of next row, if it's the last candidate, make sure
+         // max_width_of_rows calc right
+         max_width_of_rows =
+-            MAX(max_width_of_rows, _candidateCommentRects[i].right);
++            MAX(max_width_of_rows, _candidateCommentRects[i].right + tail);
+         mintop_of_rows[row_cnt] = height;
+         height += ofy;
+         // re calc rect position, decrease offsetX for origin
+@@ -109,12 +123,11 @@
+     // reposition for alignment, exp when rect height not equal to
+     // height_of_rows
+     for (auto i = 0; i < candidates_count && i < MAX_CANDIDATES_COUNT; ++i) {
+-      int base_left = (i == id) ? _candidateLabelRects[i].left - base_offset
+-                                : _candidateLabelRects[i].left;
++      int base_left = _candidateLabelRects[i].left - lead(i);
+       const int height_of_current_raw = height_of_rows[row_of_candidate[i]];
+       _candidateRects[i].SetRect(
+           base_left, mintop_of_rows[row_of_candidate[i]],
+-          _candidateCommentRects[i].right,
++          _candidateCommentRects[i].right + tail,
+           mintop_of_rows[row_of_candidate[i]] + height_of_current_raw);
+       if (_style.align_type != UIStyle::ALIGN_TOP) {
+         int ol = 0, ot = 0, oc = 0;
+@@ -144,7 +157,7 @@
+   }
+ 
+   width += real_margin_x;
+-  height += real_margin_y;
++  height += real_margin_y + (toolbar ? _style.border : 0);
+ 
+   if (candidates_count) {
+     width = MAX(width, _style.min_width);
+@@ -161,6 +174,13 @@
+   }
+   _highlightRect = _candidateRects[id];
+   _UpdateStatusIconLayout(&width, &height);
++  if (toolbar) {
++    // Same 110 x 27 logical toolbar and button boundaries as the original preview.
++    const int top = _candidateRects[0].CenterPoint().y - dp(27) / 2;
++    _prePageRect.SetRect(width, top, width + dp(26), top + dp(27));
++    _nextPageRect.SetRect(_prePageRect.right, top, width + dp(53), top + dp(27));
++    width += dp(110) + MAX(0, real_margin_x - _style.hilite_padding_x);
++  }
+   _contentSize.SetSize(width + offsetX, height + 2 * offsetY);
+   _contentRect.SetRect(0, 0, _contentSize.cx, _contentSize.cy);
+ 
+diff --git a/WeaselUI/StandardLayout.cpp b/WeaselUI/StandardLayout.cpp
+--- a/WeaselUI/StandardLayout.cpp
++++ b/WeaselUI/StandardLayout.cpp
+@@ -168,7 +168,7 @@
+ void StandardLayout::_CalcPageIndicator(bool vertical_text_layout,
+                                         int& pgw,
+                                         int& pgh) {
+-  CSize pgszl, pgszr;
++  CSize pgszl(0, 0), pgszr(0, 0);
+   if (!IsInlinePreedit()) {
+     _pD2D->GetTextSize(_pre, _pre.length(), _pD2D->pPreeditFormat, &pgszl);
+     _pD2D->GetTextSize(_next, _next.length(), _pD2D->pPreeditFormat, &pgszr);
+@@ -510,7 +510,9 @@
+       if (_style.linespacing && _style.baseline)
+         mark_width =
+             (int)((float)mark_width / ((float)_style.linespacing / 100.0f));
+-      mark_width = MAX(mark_width, 6);
++      mark_width = _style.layout_type == UIStyle::LAYOUT_HORIZONTAL
++                       ? MAX(2, MulDiv(3, mark_height, 20))
++                       : MAX(mark_width, 6);
+     }
+   }
+   mark_gap = (_style.mark_text.empty())
+diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
+--- a/WeaselUI/WeaselPanel.cpp
++++ b/WeaselUI/WeaselPanel.cpp
+@@ -1,4 +1,8 @@
+ #include "WeaselPanel.h"
++#include <MiroGame.h>
++#include <fstream>
++#include <cmath>
++#include <set>
+ #include "FullScreenLayout.h"
+ #include "HorizontalLayout.h"
+ #include "VHorizontalLayout.h"
+@@ -349,8 +353,20 @@
+     if (m_pD2D->swapChain)  // only reinit window resources if attached
+       m_pD2D->InitDirect2D();
+   }
++  if (!m_status.composing || miroInput != m_ctx.preedit.str) {
++    miroExpanded = false;
++    miroInput = m_ctx.preedit.str;
++  }
++  const auto oldWidth = m_style.max_width;
++  const auto oldSpacing = m_style.candidate_spacing;
++  if (miroExpanded) {
++    m_style.max_width = 250;
++    m_style.candidate_spacing = 18;
++  }
+   _CreateLayout();
+   m_layout->DoLayout();
++  m_style.max_width = oldWidth;
++  m_style.candidate_spacing = oldSpacing;
+   if (!_ResizeWindow())
+     return;
+   if (m_preview_mode) {
+@@ -401,7 +417,7 @@
+   wc.lpfnWndProc = WeaselPanel::WindowProc;
+   wc.hInstance = hInstance;
+   wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+-  wc.lpszClassName = L"WeaselPanel";
++  wc.lpszClassName = L"MiroPinyinPanel";
+   ATOM atom = RegisterClass(&wc);
+   if (!atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+     return FALSE;
+@@ -411,7 +427,7 @@
+                          (m_preview_mode ? 0 : WS_EX_TOPMOST) |
+                          WS_EX_NOREDIRECTIONBITMAP;
+   m_hWnd = CreateWindowEx(
+-      ex_style, L"WeaselPanel", L"WeaselPanel", WS_POPUP | WS_CLIPSIBLINGS,
++      ex_style, L"MiroPinyinPanel", L"MiroPinyinPanel", WS_POPUP | WS_CLIPSIBLINGS,
+       CW_USEDEFAULT, CW_USEDEFAULT, 10, 10, parent, nullptr, hInstance, this);
+   if (m_hWnd) {
+     if (!m_pD2D) {
+@@ -499,6 +515,7 @@
+     if (m_candidateCount) {
+       _DrawCandidates();
+     }
++    DrawMiroTools(prc, arc);
+     if (m_layout->ShouldDisplayStatusIcon()) {
+       ComPtr<ID2D1Bitmap1> pBitmap;
+ #define LOADICON(x, icon, id) LoadIconIfNeed(m_##x, m_style.##x, icon, id)
+@@ -555,7 +572,14 @@
+   PtTextFormat& pTextFormat = m_pD2D->pPreeditFormat;
+ 
+   if (!t.empty()) {
+-    const TextRange& range = m_layout->GetPreeditRange();
++    // The auxiliary row has its own attributes and its own precomputed
++    // rectangles. Inline preedit highlighting does not apply to its copy.
++    TextRange range;
++    if (isPreedit)
++      range = m_layout->GetPreeditRange();
++    else
++      for (const auto& attr : text.attributes)
++        if (attr.type == HIGHLIGHTED) range = attr.range;
+     if (range.start < range.end) {
+       auto before_str = t.substr(0, range.start);
+       auto hilited_str = t.substr(range.start, range.end - range.start);
+@@ -778,7 +802,19 @@
+         mark_radius = mkrc.Height() / 2;
+       } else {
+         int y = rc.top + (rc.Height() - height) / 2;
+-        mkrc = CRect(rc.left, y, rc.left + m_layout->mark_width, y + height);
++        if (m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL) {
++          const float stripe = 3.0f * m_pD2D->m_dpiScaleLayout;
++          const float left = rc.left + DPI_SCALE(2);
++          const float mid = (rc.top + rc.bottom) * .5f;
++          const float half = MIN(rc.Height() * .5f, 8.0f * m_pD2D->m_dpiScaleLayout);
++          m_pD2D->SetBrushColor(m_style.hilited_mark_color);
++          m_pD2D->dc->FillRoundedRectangle(
++              D2D1::RoundedRect({left, mid - half, left + stripe, mid + half},
++                                stripe * .5f, stripe * .5f), m_pD2D->m_pBrush.Get());
++          return drawn;
++        } else {
++          mkrc = CRect(rc.left, y, rc.left + m_layout->mark_width, y + height);
++        }
+         mark_radius = mkrc.Width() / 2;
+       }
+       IsToRoundStruct roundInfo;
+@@ -884,6 +920,9 @@
+   GetWindowRect(m_hWnd, &rcWindow);
+   int width = rcWindow.Width();
+   int height = rcWindow.Height();
++  RECT gameArea;
++  bool inGame = MiroGameArea(MiroGameWindow(), gameArea);
++  if (inGame) rcWorkArea = gameArea;
+   rcWorkArea.right -= width;
+   rcWorkArea.bottom -= height;
+   int x = m_inputPos.left;
+@@ -928,6 +967,7 @@
+   }
+   if (y < rcWorkArea.top)
+     y = rcWorkArea.top;
++  if (inGame && rcWorkArea.bottom >= rcWorkArea.top) y = (std::min)(y, int(rcWorkArea.bottom));
+   m_inputPos.bottom = y;
+   SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+@@ -1057,7 +1097,177 @@
+   return MA_NOACTIVATE;
+ }
+ 
++CRect WeaselPanel::MiroTool(int n) {
++  const auto& prev = m_layout->GetPrepageRect();
++  const int split = prev.left + (int)std::lround(82 * m_pD2D->m_dpiScaleLayout);
++  return {n == 1 ? m_layout->GetNextpageRect().right : split, prev.top,
++          n == 1 ? split : prev.left + (int)std::lround(110 * m_pD2D->m_dpiScaleLayout),
++          prev.bottom};
++}
++
++void WeaselPanel::MiroSave(size_t index, int action) {
++  if (index >= m_ctx.cinfo.candies.size()) return;
++  std::wstring code;
++  for (auto ch : m_ctx.preedit.str)
++    if (ch >= 'a' && ch <= 'z') code += ch;
++  if (code.empty()) return;
++  const auto word = m_ctx.cinfo.candies[index].str;
++  if (word.find_first_of(L"\t\r\n") != std::wstring::npos) return;
++  try {
++    wchar_t folder[MAX_PATH] = {};
++    DWORD len = ExpandEnvironmentStringsW(L"%APPDATA%\\MiroPinyin\\data",folder,MAX_PATH);
++    if (!len || len > MAX_PATH) return;
++    auto file = std::filesystem::path(folder) / L"miro_words.tsv";
++    std::set<std::string> rows;
++    std::string line, prefix = wtou8(word + L"\t" + code + L"\t");
++    bool saved = false;
++    std::ifstream in(file, std::ios::binary);
++    while (std::getline(in, line)) {
++      if (!line.empty() && line.back() == '\r') line.pop_back();
++      if (line.compare(0, prefix.size(), prefix) == 0) saved = true;
++      else if (!line.empty()) rows.insert(line);
++    }
++    in.close();
++    if (action == 2 || (action == 1 && !saved))
++      rows.insert(prefix + (action == 2 ? "100" : "10"));
++    auto temp = file;
++    temp += L".writing";
++    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
++    for (auto& row : rows) out << row << "\n";
++    out.close();
++    if (out) MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
++  } catch (...) { MessageBeep(MB_ICONWARNING); }
++}
++
++LRESULT WeaselPanel::OnMiroMenu(LPARAM param) {
++  if (m_preview_mode || !m_layout || !m_pD2D || hide_candidates) return 0;
++  CPoint pt(GET_X_LPARAM(param), GET_Y_LPARAM(param));
++  for (int i = 0; i < m_candidateCount; ++i) {
++    CRect box = m_layout->GetCandidateRect(i);
++    box.InflateRect(DPI_SCALE(m_style.hilite_padding_x), DPI_SCALE(m_style.hilite_padding_y));
++    if (!box.PtInRect(pt)) continue;
++    HMENU menu = CreatePopupMenu();
++    AppendMenuW(menu, MF_STRING, 1, L"收藏 / 取消收藏");
++    AppendMenuW(menu, MF_STRING, 2, L"置顶");
++    AppendMenuW(menu, MF_STRING, 3, L"移除置顶和收藏");
++    ClientToScreen(m_hWnd, &pt);
++    auto cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
++                              pt.x, pt.y, 0, m_hWnd, NULL);
++    DestroyMenu(menu);
++    if (cmd) MiroSave(i, cmd);
++    break;
++  }
++  return 0;
++}
++
++void WeaselPanel::DrawMiroTools(CRect preedit, CRect aux) {
++  miroLayout.Reset();
++  if (m_ctx.miroRevision && (m_ctx.miroFallback || !m_layout->IsInlinePreedit())) {
++    miroRow = m_ctx.miroFallback ? aux : preedit;
++    const auto& text = m_ctx.preedit.str;
++    if (m_pD2D->pPreeditFormat && SUCCEEDED(m_pD2D->m_pWriteFactory->CreateTextLayout(
++          text.c_str(), static_cast<UINT32>(text.size()), m_pD2D->pPreeditFormat.Get(),
++          float(miroRow.Width()), float(miroRow.Height()), miroLayout.GetAddressOf()))) {
++      m_pD2D->SetBrushColor(m_style.text_color);
++      for (const auto& mark : m_ctx.miroMarks) {
++        DWRITE_HIT_TEST_METRICS boxes[8] = {};
++        UINT32 count = 0;
++        if (mark.end <= mark.start || FAILED(miroLayout->HitTestTextRange(
++              mark.start, mark.end - mark.start, float(miroRow.left), float(miroRow.top), boxes, 8, &count)))
++          continue;
++        for (UINT32 i = 0; i < count; ++i) {
++          const auto& b = boxes[i];
++          float y = b.top + b.height - 1;
++          m_pD2D->dc->DrawLine({b.left,y}, {b.left+b.width,y}, m_pD2D->m_pBrush.Get());
++        }
++      }
++    }
++  }
++  if (!m_style.inline_preedit || m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL ||
++      !m_candidateCount || COLORTRANSPARENT(m_style.prevpage_color) ||
++      COLORTRANSPARENT(m_style.nextpage_color)) return;
++  auto dc = m_pD2D->dc.Get();
++  auto brush = m_pD2D->m_pBrush.Get();
++  auto factory = m_pD2D->d2Factory.Get();
++  if (!dc || !brush || !factory) return;
++
++  // Cache the v1.5 vector paths in local coordinates. A device reset may
++  // replace the factory; never draw a path with a different factory.
++  if (miroFactory.Get() != factory) {
++    miroTriangle.Reset();
++    miroFrame.Reset();
++    miroHeart.Reset();
++    miroFactory = factory;
++  }
++  auto path = [&](ComPtr<ID2D1PathGeometry>& shape, auto draw) {
++    if (shape) return true;
++    ComPtr<ID2D1PathGeometry> geometry;
++    ComPtr<ID2D1GeometrySink> sink;
++    if (FAILED(factory->CreatePathGeometry(&geometry)) ||
++        FAILED(geometry->Open(&sink))) return false;
++    draw(sink.Get());
++    if (FAILED(sink->Close())) return false;
++    shape = geometry;
++    return true;
++  };
++  if (!path(miroTriangle, [](ID2D1GeometrySink* s) {
++        s->BeginFigure({-3, -4}, D2D1_FIGURE_BEGIN_FILLED);
++        s->AddLine({3, 0});
++        s->AddLine({-3, 4});
++        s->EndFigure(D2D1_FIGURE_END_CLOSED);
++      }) ||
++      !path(miroFrame, [](ID2D1GeometrySink* s) {
++        s->BeginFigure({73.5f, 14}, D2D1_FIGURE_BEGIN_HOLLOW);
++        s->AddLine({73.5f, 19});
++        s->AddQuadraticBezier(D2D1::QuadraticBezierSegment({73.5f, 20}, {72, 20}));
++        s->AddLine({62, 20});
++        s->AddQuadraticBezier(D2D1::QuadraticBezierSegment({61, 20}, {61, 19}));
++        s->AddLine({61, 9});
++        s->AddQuadraticBezier(D2D1::QuadraticBezierSegment({61, 8}, {62, 8}));
++        s->AddLine({65, 8});
++        s->EndFigure(D2D1_FIGURE_END_OPEN);
++      }) ||
++      !path(miroHeart, [](ID2D1GeometrySink* s) {
++        s->BeginFigure({71, 8}, D2D1_FIGURE_BEGIN_FILLED);
++        s->AddBezier(D2D1::BezierSegment({68, 4}, {64, 8}, {67, 11}));
++        s->AddLine({71, 15});
++        s->AddLine({75, 11});
++        s->AddBezier(D2D1::BezierSegment({78, 8}, {74, 4}, {71, 8}));
++        s->EndFigure(D2D1_FIGURE_END_CLOSED);
++      })) return;
++
++  const auto& prev = m_layout->GetPrepageRect();
++  const auto ink = m_style.text_color;
++  const float scale = m_pD2D->m_dpiScaleLayout;
++  D2D1_MATRIX_3X2_F original;
++  dc->GetTransform(&original);
++  using D2D1::Matrix3x2F;
++  const auto bar = Matrix3x2F::Scale(scale, scale) *
++                   Matrix3x2F::Translation((float)prev.left, (float)prev.top) * original;
++  dc->SetTransform(bar);
++  m_pD2D->SetBrushColor((ink & 0xffffff) | 0x17000000);
++  for (float x : {0.5f, 53.5f, 82.5f})
++    dc->DrawLine({x, 0}, {x, 27}, brush);
++  for (int i = 0; i < 2; ++i) {
++    const bool off = i ? m_ctx.cinfo.is_last_page : !m_ctx.cinfo.currentPage;
++    m_pD2D->SetBrushColor(off ? (ink & 0xffffff) | 0x5c000000 : ink);
++    dc->SetTransform(Matrix3x2F::Scale(i ? 1.0f : -1.0f, 1.0f) *
++                     Matrix3x2F::Translation(i ? 39.0f : 14.0f, 13.5f) * bar);
++    dc->FillGeometry(miroTriangle.Get(), brush);
++  }
++  dc->SetTransform(bar);
++  m_pD2D->SetBrushColor(ink);
++  dc->DrawGeometry(miroFrame.Get(), brush);
++  dc->FillGeometry(miroHeart.Get(), brush);
++  const float y = miroExpanded ? 17.0f : 11.0f;
++  const auto tip = D2D1::Point2F(97, 28 - y);
++  dc->DrawLine({91, y}, tip, brush);
++  dc->DrawLine(tip, {103, y}, brush);
++  dc->SetTransform(original);
++}
++
+ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
++  if (miroToolDown) { miroToolDown = false; return 0; }
+   if (m_preview_mode) {
+     if (m_dragging) {
+       m_dragging = false;
+@@ -1120,6 +1330,34 @@
+                               ? m_ctx.cinfo.highlighted
+                               : -1;
+   CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
++  miroToolDown = false;
++  if (m_uiCallback && m_ctx.miroRevision && miroLayout && miroRow.PtInRect(point)) {
++    BOOL trailing=FALSE, inside=FALSE;
++    DWRITE_HIT_TEST_METRICS hit = {};
++    if (SUCCEEDED(miroLayout->HitTestPoint(float(point.x-miroRow.left),
++          float(point.y-miroRow.top), &trailing, &inside, &hit)) && inside) {
++      size_t selection=0x80000000u | (m_ctx.miroRevision << 16) | hit.textPosition;
++      miroToolDown=true;
++      m_uiCallback(&selection,nullptr,nullptr,nullptr);
++      return 0;
++    }
++  }
++  if (m_layout && m_candidateCount && m_style.inline_preedit &&
++      m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL &&
++      COLORNOTTRANSPARENT(m_style.prevpage_color) &&
++      COLORNOTTRANSPARENT(m_style.nextpage_color)) {
++    bool save = MiroTool(1).PtInRect(point);
++    if (save || MiroTool(2).PtInRect(point)) {
++      miroToolDown = true;
++      if (save) MiroSave(m_ctx.cinfo.highlighted, 1);
++      else {
++        miroExpanded = !miroExpanded;
++        Refresh();
++      }
++      RedrawWindow();
++      return 0;
++    }
++  }
+   auto padx = DPI_SCALE(m_style.hilite_padding_x);
+   auto pady = DPI_SCALE(m_style.hilite_padding_y);
+   // capture
+@@ -1156,7 +1394,7 @@
+   }
+   // page buttons, and click to select
+   {
+-    if (!m_style.inline_preedit && m_candidateCount != 0 &&
++    if ((!m_style.inline_preedit || m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL) && m_candidateCount != 0 &&
+         COLORNOTTRANSPARENT(m_style.prevpage_color) &&
+         COLORNOTTRANSPARENT(m_style.nextpage_color)) {
+       // click prepage
+@@ -1245,6 +1483,8 @@
+       return OnMouseActive(uMsg, wParam, lParam);
+     case WM_MOUSEWHEEL:
+       return OnScroll(uMsg, wParam, lParam);
++    case WM_RBUTTONUP:
++      return OnMiroMenu(lParam);
+     case WM_LBUTTONUP:
+       return OnLeftClickUp(uMsg, wParam, lParam);
+     case WM_LBUTTONDOWN:
+diff --git a/WeaselUI/WeaselPanel.h b/WeaselUI/WeaselPanel.h
+--- a/WeaselUI/WeaselPanel.h
++++ b/WeaselUI/WeaselPanel.h
+@@ -39,6 +39,17 @@
+   HWND hwnd() const;
+ 
+  private:
++  bool miroExpanded = false;
++  bool miroToolDown = false;
++  CRect miroRow;
++  ComPtr<IDWriteTextLayout> miroLayout;
++  ComPtr<ID2D1Factory2> miroFactory;
++  ComPtr<ID2D1PathGeometry> miroTriangle, miroFrame, miroHeart;
++  std::wstring miroInput;
++  LRESULT OnMiroMenu(LPARAM param);
++  void MiroSave(size_t index, int action);
++  CRect MiroTool(int index);
++  void DrawMiroTools(CRect preedit, CRect aux);
+   void RedrawWindow() { InvalidateRect(m_hWnd, nullptr, true); }
+   void _CreateLayout();
+   bool _DrawPreedit(const Text& text, bool isPreedit);
+diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
+--- a/WeaselUI/d2d.cpp
++++ b/WeaselUI/d2d.cpp
+@@ -337,6 +337,12 @@
+     InitDirect2D();
+     return IsReady();
+   }
++  // DirectComposition is clipped to the client window. Keep its backing
++  // surface when only the candidate text width shrinks within a single row.
++  const auto capacity = bitmap->GetPixelSize();
++  if (height <= 192 && height == capacity.height && width <= capacity.width &&
++      capacity.width - width <= 384)
++    return true;
+   // Rebuild at the current client size, then let the caller paint on success.
+   auto recover = [this](HRESULT result, const char* operation) {
+     DEBUG << operation << " failed: " << HRESULTToString(result);
+diff --git a/WeaselTSF/CandidateList.h b/WeaselTSF/CandidateList.h
+--- a/WeaselTSF/CandidateList.h
++++ b/WeaselTSF/CandidateList.h
+@@ -7,7 +7,8 @@
+ class CCandidateList : public ITfIntegratableCandidateListUIElement,
+                        public ITfCandidateListUIElementBehavior {
+  public:
+-  CCandidateList(com_ptr<WeaselTSF> pTextService);
++  CCandidateList();
++  void BindService(WeaselTSF* service);
+   ~CCandidateList();
+ 
+   // IUnknown
+diff --git a/WeaselTSF/Server.cpp b/WeaselTSF/Server.cpp
+--- a/WeaselTSF/Server.cpp
++++ b/WeaselTSF/Server.cpp
+@@ -72,21 +72,10 @@
+   return S_OK;
+ }
+ 
+-static CClassFactory* g_classFactory = NULL;
+-
+-static void BuildGlobalObjects() {
+-  g_classFactory = new CClassFactory();
+-}
+-
+ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppvObject) {
+-  if (g_classFactory == NULL) {
+-    EnterCriticalSection(&g_cs);
+-    if (g_classFactory == NULL)
+-      BuildGlobalObjects();
+-    LeaveCriticalSection(&g_cs);
+-  }
++  static CClassFactory factory;
+   if (IsEqualIID(riid, IID_IClassFactory) || IsEqualIID(riid, IID_IUnknown)) {
+-    *ppvObject = g_classFactory;
++    *ppvObject = &factory;
+     DllAddRef();
+     return NOERROR;
+   }
+diff --git a/WeaselTSF/Globals.h b/WeaselTSF/Globals.h
+--- a/WeaselTSF/Globals.h
++++ b/WeaselTSF/Globals.h
+@@ -26,7 +26,6 @@
+ 
+ extern LONG g_cRefDll;
+ 
+-extern CRITICAL_SECTION g_cs;
+ 
+ extern const CLSID c_clsidTextService;
+ 

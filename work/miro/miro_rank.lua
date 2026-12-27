@@ -29,7 +29,7 @@ function M.init(env)
     local terms=io.open(rime_api.get_user_data_dir()..'/miro_terms.txt','r')
     if terms then
       for row in terms:lines() do
-        local word,code=row:match('^([A-Z]+)\t([a-z]+)\t')
+        local word,code=row:match('^([A-Za-z]+)\t([a-z]+)\t')
         if code and #code>=3 and word:lower()==code then env.acronyms[code]=word end
       end
       terms:close()
@@ -188,16 +188,20 @@ local function rank(top,raw,env,head,tail,prior)
   if prior~='' and #raw<=16 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
     topic=topics[raw] and preference(raw,prior,env,seen)
     local recent=ctx:get_property('miro_recent')
-    if recent~='' and recent:sub(1,6)==prior:sub(-6) then
-      local choices,word=recent:match('|'..raw..':(%d):([^|]+)|')
+    if recent~='' and recent:sub(1,#prior+1)==prior..'|' then
+      local choices,word=recent:match('|'..raw..':(%d):([^|]+)|',#prior+1)
       local candidate=seen[word]
-      if candidate and candidate.start==0 and candidate.type~='completion' and (not topic or choices=='2') then
+      if candidate and candidate.start==0 and candidate.type~='completion' and (not topic or choices~='0') then
         habit=word
       end
     end
     if not topic and not habit then
-      compound=lattice.follow(env,raw,prior,ctx:get_property('miro_preceding'),seen,first)
+      local confirmed=ctx:get_property('miro_preceding')
+      compound=lattice.follow(env,raw,prior,confirmed,seen,first)
       if not compound then linked=continuation(env,raw,prior,first,seen,ctx) end
+      if not compound and not linked and source=='phrase' then
+        compound=lattice.bridge(env,raw,prior,confirmed,seen,first)
+      end
     end
   end
   local wanted=opening or (not learned and env.acronyms[raw]) or habit or topic or compound or linked
