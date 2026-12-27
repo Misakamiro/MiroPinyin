@@ -88,13 +88,20 @@ $options|ConvertTo-Json -Depth 30 |Set-Content "$home15/options.json" -Encoding 
 [IO.File]::WriteAllText("$legacyData/miro_choices.stats","drill"+[char]10+"shuru"+[char]9+"输入"+[char]9+"4"+[char]9+"1"+[char]9+[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+[char]10)
 $learned=@{}
 foreach($file in 'miro_words.tsv','miro_choices.stats'){ $learned[$file]=(Get-FileHash "$legacyData/$file").Hash }
-$legacyCopy="$home15/MiroPinyin.exe"
-Copy-Item -LiteralPath $exe -Destination $legacyCopy
+$legacyCopy=Join-Path $home15 'MiroPinyin.exe'
 $taskName='MiroPinyin-Dictionaries'
-if(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue){throw 'Unexpected old task'}
-$action=New-ScheduledTaskAction -Execute $legacyCopy -Argument '--update'
-$trigger=New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(3)
-$null=Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger
+$scheduler=New-Object -ComObject Schedule.Service
+$scheduler.Connect()
+$folder=$scheduler.GetFolder('\')
+if(@($folder.GetTasks(1)|Where-Object Name -eq $taskName).Count){throw 'Unexpected old task'}
+# Let the actual GitHub release install its own background copy and task.
+Invoke-CheckedProgram $exe '--schedule' $official
+if((Get-FileHash $legacyCopy).Hash -ne (Get-FileHash $exe).Hash){throw 'Legacy scheduled EXE mismatch'}
+$before=$folder.GetTask($taskName)
+Write-Output "Original task: Enabled=$($before.Enabled) State=$($before.State)"
+if(!$before.Enabled -or $before.Definition.Actions.Count -ne 1 -or
+   $before.Definition.Actions.Item(1).Path.Trim('"') -ne $legacyCopy -or
+   $before.Definition.Actions.Item(1).Arguments -ne '--update'){throw 'Expected real v1.5.0 dictionary task'}
 $running="$lab/client/MiroPinyin.exe"
 if((Get-Item $running).VersionInfo.FileVersion -ne '1.5.0.0'){throw 'Wrong initial manager'}
 Write-Output 'PASS old primary, published background copy, legacy task, settings, words and learning state prepared'
@@ -146,11 +153,23 @@ if(!$migrated.Ice -or $migrated.Count -ne 7 -or $migrated.Smart -or $migrated.Da
 foreach($file in $learned.Keys){
     if((Get-FileHash "$data/$file").Hash -ne $learned[$file] -or (Get-FileHash "$legacyData/$file").Hash -ne $learned[$file]){throw "Changed $file"}
 }
-if((Get-ScheduledTask -TaskName $taskName).State -ne 'Disabled'){throw 'Old task enabled'}
+$backup=Get-Content "$home16/weasel-before.json" -Raw|ConvertFrom-Json
+$until=(Get-Date).AddSeconds(15)
+do{
+    $after=$folder.GetTask($taskName)
+    if(!$after.Enabled -and $after.State -eq 1){break}
+    Start-Sleep -Milliseconds 500
+}while((Get-Date) -lt $until)
+Write-Output "After upgrade: Enabled=$($after.Enabled) State=$($after.State) WasEnabled=$($backup.Task) Pending=$($backup.Pending)"
+if($after.Enabled -or $after.State -ne 1 -or !$backup.Task -or $backup.Pending -or $backup.Restoring){
+    throw 'Old task disable or recovery state is incomplete'
+}
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 foreach($entry in @(@("MiroPinyin-Software-$sid",'--check-background'),@("MiroPinyin-Dictionaries-$sid",'--update'))){
-    $task=Get-ScheduledTask -TaskName $entry[0]
-    if($task.State -eq 'Disabled' -or $task.Actions.Count -ne 1 -or $task.Actions[0].Execute.Trim('"') -ne "$bin\MiroPinyin.exe" -or $task.Actions[0].Arguments -ne $entry[1]){throw 'New task not bound to installed program'}
+    $task=$folder.GetTask($entry[0])
+    $actions=$task.Definition.Actions
+    Write-Output "New job $($entry[1]): Enabled=$($task.Enabled) State=$($task.State)"
+    if(!$task.Enabled -or $task.State -eq 1 -or $actions.Count -ne 1 -or $actions.Item(1).Path.Trim('"') -ne "$bin\MiroPinyin.exe" -or $actions.Item(1).Arguments -ne $entry[1]){throw 'New task not bound to installed program'}
 }
 Write-Output 'PASS migrated settings, preserved old and new phrases and choices, old task disabled, new tasks verified'
 Invoke-CheckedProgram "$bin/MiroServer.exe" '/q' $bin
