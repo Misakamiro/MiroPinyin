@@ -129,8 +129,12 @@ if __name__ == '__main__':
         stamp.write_text(expected)
     lib = work/'librime'
     lib.mkdir(exist_ok=True)
+    sevenzip = shutil.which('7z')
     for asset in (binary, deps):
-        subprocess.run(['tar','-xf',str(asset),'-C',str(lib)], check=True)
+        # Server 2022's bundled tar lacks the LZMA codec for these 7z files.
+        cmd = ([sevenzip, 'x', '-y', '-o'+str(lib), str(asset)] if sevenzip
+               else ['tar', '-xf', str(asset), '-C', str(lib)])
+        subprocess.run(cmd, check=True)
     for sub in ('lib','lib64','output/data'):
         (src/sub).mkdir(parents=True, exist_ok=True)
     shutil.copytree(lib/'dist/include',src/'librime/include',dirs_exist_ok=True)
