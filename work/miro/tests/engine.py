@@ -39,7 +39,7 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             (lab/'miro_words.tsv').write_text('首份\tmiroab\t100\n','utf8')
         if '--priority' in sys.argv:
             (lab/'miro_words.tsv').write_text('经典\tjingdian\t10\n背景\tbeijing\t100\n'
-                                              '市\tshi\t100\n充值\tchongzhi\t10\n'
+                                              '市\tshi\t100\n舍\tshe\t100\n充值\tchongzhi\t10\n'
                                               '的\tde\t10\n你\tni\t100\n','utf8')
             (lab/'miro_import_pins.tsv').write_text('时间\tshijian\n北京\tbeijing\n','utf8')
             import time
@@ -49,6 +49,11 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             body=schema.read_text('utf8')
             assert body.count('  remember: true')==1
             schema.write_text(body.replace('  remember: true','  remember: false'),'utf8')
+        if '--prediction-off' in sys.argv:
+            schema=lab/'build/rime_ice.schema.yaml'
+            body=schema.read_text('utf8')
+            assert body.count('  predict: true')==1
+            schema.write_text(body.replace('  predict: true','  predict: false'),'utf8')
         args=[arg for arg in sys.argv[1:] if arg not in ('--isolated','--skip-search')]
         subprocess.run([sys.executable,'-B','-X','utf8',__file__,*args],env=dict(os.environ,MIRO_LAB=str(lab)),check=True)
     sys.exit(0)
@@ -153,6 +158,165 @@ def measure():
 
 def main():
     global cases
+    if '--continuation' in sys.argv:
+        def property_value(name):
+            value=ct.create_string_buffer(1024)
+            api.RimeGetProperty(session,name.encode(),value,len(value))
+            return value.value.decode()
+
+        # The native service appends the actual commit before the next key.
+        def start(code,expected,fresh=True):
+            if fresh:
+                api.RimeSetOption(session,b'miro_local_context',0)
+                api.RimeSetOption(session,b'miro_local_context',1)
+            assert enter(code)[0]==expected
+            _,menu=keypress(' ')
+            actual=commit()
+            assert actual==expected
+            api.RimeSetProperty(session,b'miro_previous',actual.encode())
+            return menu
+
+        def type_keys(raw):
+            for key in raw:
+                _,items=keypress(key)
+                assert not commit(),raw
+            return items
+
+        if '--prediction-off' in sys.argv:
+            assert not start('shurufa','输入法')
+            assert '设置' not in keypress('s')[1]
+            assert not property_value('miro_prefix')
+            assert not start('wangluo','网络')
+            keypress('a')
+            assert '安全' not in keypress('n')[1]
+            print('PASS next-word predictions disabled for popup and typed prefixes')
+            return
+        for code,left,prefix,right,reading in [('shurufa','输入法','sh','设置','shezhi'),
+                                               ('xianka','显卡','qu','驱动','qudong'),
+                                               ('dashuju','大数据','fen','分析','fenxi')]:
+            assert right in start(code,left)
+            for key in prefix:
+                _,items=keypress(key)
+                assert items.count(right)==1,(left,key,items)
+                assert not commit()
+            _,remaining=keypress(str(items.index(right)+1))
+            assert commit()==right and not remaining,(right,remaining)
+            saved=property_value('miro_preceding')
+            assert saved.endswith(reading+':'+right+'|'),(right,saved)
+        assert not (root/'miro_choices.stats').exists(),'A prediction was recorded as a misspelling'
+        for code,left,raw,word in [('wangluo','网络','an','安全'),('pingmu','屏幕','ch','尺寸')]:
+            assert not start(code,left)
+            assert word not in keypress(raw[0])[1]
+            _,items=keypress(raw[1])
+            assert word in items[1:] and len(items)<=7,(left,items)
+            keypress(str(items.index(word)+1))
+            assert commit()==word
+        start('wangluo','网络')
+        keypress(0xff51) # Move the caret without typing.
+        keypress('a')
+        assert '安全' not in keypress('n')[1]
+        start('pingmu','屏幕')
+        items=type_keys('chi')
+        assert items[0]=='尺寸' and '吃' in items,items
+        items=type_keys('fan')
+        assert items[0]=='吃饭' and '尺寸' not in items,items
+        for mouse in (False,True):
+            assert start('dashuju','大数据')[0]=='分析'
+            if mouse:
+                api.RimeSetProperty(session,b'miro_mouse_select',b'1')
+                assert api.RimeSelectCandidateOnCurrentPage(session,0)
+                api.RimeSetProperty(session,b'miro_mouse_select',b'')
+            assert not keypress(0xff60 if mouse else '1')[1]
+            assert commit()=='分析'
+            api.RimeSetProperty(session,b'miro_previous','大数据分析'.encode())
+            assert '报告' not in keypress('b')[1]
+            assert '报告' in keypress('a')[1],mouse
+            assert property_value('miro_preceding').endswith('fenxi:分析|')
+        start('shurufa','输入法')
+        for key in 'sh':
+            items=keypress(key)[1]
+            assert items[0]=='是' and '设置' in items
+        items=keypress('e')[1]
+        assert items[0]=='设置' and '设' in items,items
+        keypress(' ')
+        assert commit()=='设置'
+        for raw,goal in [('sz','设置'),('hxk','候选框')]:
+            start('shurufa','输入法')
+            items=type_keys(raw)
+            assert items.count(goal)==1,(raw,items)
+            keypress(str(items.index(goal)+1))
+            assert commit()==goal
+        if '--learning-off' not in sys.argv:
+            assert start('shurufa','输入法',fresh=False)[0]=='候选框'
+            items=type_keys('hxk')
+            assert '候选框' in items,items
+        start('shurufa','输入法')
+        keypress('s')
+        assert keypress('h')[1][1]=='设置'
+        keypress(0xff54) # Down
+        keypress(' ')
+        assert commit()=='设置'
+        assert property_value('miro_preceding').endswith('shezhi:设置|')
+        if '--learning-off' not in sys.argv:
+            start('shurufa','输入法')
+            items=type_keys('she')
+            keypress(str(items.index('设')+1))
+            assert commit()=='设'
+            start('shurufa','输入法',fresh=False)
+            items=type_keys('she')
+            assert items[0]=='设',items
+        start('jintian','今天')
+        items=type_keys('xia')
+        assert items[0]=='下' and '下午' in items,items
+        start('woxiang','我想')
+        items=type_keys('shi')
+        assert items[0]=='是' and '试试' in items,items
+        start('shurufa','输入法')
+        items=type_keys('shengyin')
+        assert items[0]=='声音' and '设置' not in items,items
+        assert '水器' in start('dianre','电热')
+        items=type_keys('shuiqi')
+        assert '水器' in items and '水汽' in items,items
+        keypress(str(items.index('水器')+1))
+        assert commit()=='水器'
+        for code,word,raw,goal in [('zhongguo','中国','kexue','科学'),
+                                    ('renli','人力','ziyuan','资源')]:
+            start(code,word)
+            items=type_keys(raw)
+            assert items[0]==goal,(word,items)
+        assert '公司' in start('shangshi','上市')
+        assert '公司' in keypress('g')[1]
+        assert '公司' in keypress('o')[1]
+        if '--learning-off' not in sys.argv:
+            choices=enter('huifu','系统')
+            keypress(str(choices.index('回复')+1))
+            assert commit()=='回复'
+            assert start('xitong','系统',fresh=False)[0]=='回复'
+            assert '回复' in keypress('h')[1]
+            assert 'hui.fu:回复|' in property_value('miro_prefix')
+            assert '回复' in keypress('u')[1]
+        start('shurufa','输入法')
+        assert '设置' in keypress('s')[1]
+        assert '设置' in keypress('h')[1]
+        assert '设置' not in keypress('i')[1]
+        assert '设置' in keypress(0xff08)[1]
+        api.RimeSetProperty(session,b'miro_previous','其他'.encode())
+        assert '设置' not in keypress('e')[1],'Prediction survived a changed context'
+        for cancel in (0xff1b,0xff08):
+            start('shurufa','输入法')
+            keypress('s')
+            keypress(cancel)
+            assert '设置' not in keypress('s')[1]
+        start('shurufa','输入法')
+        api.RimeClearComposition(session)
+        assert '设置' not in keypress('s')[1],'Host dismissed the pending suggestions'
+        start('shurufa','输入法')
+        keypress('s')
+        api.RimeSetOption(session,b'miro_local_context',0)
+        assert not property_value('miro_prefix')
+        assert '设置' not in keypress('h')[1]
+        print('PASS post-commit predictions remain selectable through matching prefixes')
+        return
     if '--personal' in sys.argv:
         assert root.parent.name.startswith('Miro-Test-case-')
         words=root/'miro_words.tsv'
@@ -416,6 +580,12 @@ def main():
             return keypress(0xffcd)[1]
         api.RimeSetOption(session,b'miro_neural',1)
         if '--priority' in sys.argv:
+            assert enter('shurufa')[0]=='输入法'
+            assert '设置' in keypress(' ')[1] and commit()=='输入法'
+            api.RimeSetProperty(session,b'miro_previous','输入法'.encode())
+            for key in 'she':
+                _,items=keypress(key)
+            assert items[0]=='舍' and '设置' in items,items
             for raw,word in [('de','的'),('ni','你')]:
                 items=enter(raw)
                 assert items[0]==word and items.count(word)==1,(raw,items)

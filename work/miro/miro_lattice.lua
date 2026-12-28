@@ -316,12 +316,13 @@ function M.learnedReading(raw,word)
     if not block then return end
     for syl in block:gmatch(char..'([a-z]+) ') do
       if remaining<=0 then break end
-      local value=match(at+3,key..syl)
-      if value then return value end
+      local value,tail=match(at+3,key..syl)
+      if value then return value,tail and syl..'.'..tail or syl end
     end
   end
-  local exact=match(1,'')
-  if exact then return exact end
+  -- Only an exact match supplies syllable boundaries for prediction.
+  local exact,parts=match(1,'')
+  if exact then return exact,parts end
   if not ambiguous and remaining>0 then return found end
 end
 

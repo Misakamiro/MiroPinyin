@@ -114,6 +114,11 @@ if(!$NoBenchmark){
 }
 Invoke-Check 'long' { Run-Py @("$PSScriptRoot/engine.py",'--long') }
 Invoke-Check 'prediction' { Run-Py @("$PSScriptRoot/engine.py",'--verify') }
+Invoke-Check 'continuous prediction' {
+    Run-Py @($suite,'--isolated','--continuation')
+    Run-Py @($suite,'--isolated','--continuation','--learning-off')
+    Run-Py @($suite,'--isolated','--continuation','--prediction-off')
+}
 Invoke-Check 'rejection' { Run-Py @("$PSScriptRoot/engine.py",'--reject') }
 Invoke-Check 'local' { Run-Py @($suite,'--isolated','--local') }
 Invoke-Check 'personal phrases' { Run-Py @($suite,'--isolated','--personal') }

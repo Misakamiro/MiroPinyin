@@ -97,6 +97,8 @@ if __name__ == '__main__':
         prompts+=['ni:你 zhidao:知道 ta:他','zhoubian:周边 younaxie:有哪些 jingdian:景点',
                   'zheben:这本 shu:书 hen:很 jingdian:经典','mingtian:明天 chuchai:出差 qu:去 beijing:北京',
                   'zhege:这个 anniu:按钮 de:的 beijing:背景',
+                  'shurufa:输入法 sh:设置','shurufa:输入法 hxk:候选框','xianka:显卡 qu:驱动',
+                  'shangshi:上市 go:公司','dianre:电热 shuiqi:水器',
                   'wode:我的 fuqin:父亲 huaiyi:怀疑 ziji:自己 dele:得了 tongfe:痛风',
                   'xitong:系统 huifu:恢复 !!huifu:回复 .xitong:系统 huifu:回复',
                   'xitong:系统 huifu:恢复',

@@ -61,17 +61,21 @@ def build(files, dicts):
     from pypinyin import lazy_pinyin
     candidates = defaultdict(dict)
     contexts = defaultdict(dict)
+    ambiguous = set()
     for row in files['cn_dicts/base.dict.yaml'].decode('utf8').splitlines():
         fields = row.split('\t')
         if len(fields) != 3 or not fields[2].isdigit():
             continue
         text, code, weight = fields
         if 3 <= len(text) <= 7 and int(weight) >= 800 and code.isascii():
+            if text in candidates['general'] and candidates['general'][text][0]!=code:
+                ambiguous.add(text)
             candidates['general'][text] = (code, int(weight))
             for split in range(2,min(5,len(text)-1)):
                 if 2<=len(text)-split<=3 and text.isalpha() and not text.isascii():
                     contexts[text[:split]][text[split:]]=int(weight)
-    candidates['general']=dict(sorted(candidates['general'].items(),key=lambda pair:-pair[1][1])[:6400])
+    compounds=candidates['general']
+    candidates['general']=dict(sorted(compounds.items(),key=lambda pair:-pair[1][1])[:6400])
     for group, phrases in extra.items():
         rows = []
         for word in phrases.split():
@@ -103,13 +107,27 @@ def build(files, dicts):
         for word in extra[group].split():
             if 3 <= len(word) <= 4:
                 rows.append(f'{group}\t+{word}\t{words[word][0].replace(" ", "")}')
+    readings=defaultdict(set)
     for left, options in sorted(contexts.items(),key=lambda pair:-max(pair[1].values()))[:9000]:
         ordered=sorted(options,key=options.get,reverse=True)
         right=' '.join(ordered[:6])
+        suggestions=''
         if len(left)>=2 and options[ordered[0]]>=6000 and options[ordered[0]]>=sum(options.values())*0.75:
             suggestions=' '.join(word for word in ordered[:3] if options[word]>=options[ordered[0]]*0.15)
             rows.append(f'general\t!{left}\t{suggestions}')
         if options[ordered[0]]>=12000:
             rows.append(f'general\t@{left}\t{right}')
+            suggestions=right
+        for word in suggestions.split():
+            parts=compounds[left+word][0].split()
+            if left+word in ambiguous or len(parts)!=len(left+word):
+                readings[word].add('')
+            else:
+                readings[word].add('.'.join(parts[len(left):]))
     rows.extend(short_links(files))
+    # Keep the visible ! rows readable by older clients. Only carry a
+    # spelling into active input when the source compounds agree.
+    for word,codes in sorted(readings.items()):
+        if len(codes)==1 and '' not in codes:
+            rows.append(f'general\t?{word}\t{next(iter(codes))}')
     return '\n'.join(rows)+'\n'

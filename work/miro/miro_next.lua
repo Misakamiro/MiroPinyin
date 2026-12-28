@@ -2,14 +2,14 @@ local M={}
 local lattice=require("miro_lattice")
 local memory=require("miro_memory")
 local completions={
-  ["大数据"]="分析 平台",["我觉得"]="这个 还是 应该",["能不能"]="帮我 再 直接",
-  ["输入法"]="词库 设置 候选框",["帮我检查"]="一下 代码",["灰原"]="哀",
-  ["大语言"]="模型",["显卡"]="驱动 温度 占用率",["上下文"]="理解 窗口 长度",
-  ["人工智能"]="模型 助手",["代码"]="审查 补全",["游戏"]="性能 设置",
-  ["安装"]="完成 路径",["请帮我"]="看看 检查",["我想"]="问一下 试试",
-  ["怎么"]="回事 解决",["有没有"]="办法 时间",["明天"]="早上 晚上",
-  ["今天"]="下午 晚上",["系统"]="设置 更新",["内存"]="占用 频率",
-  ["编译"]="失败 通过",["测试"]="结果 报告",["错误"]="提示 信息"
+  ["大数据"]="分析:fen.xi 平台:ping.tai",["我觉得"]="这个:zhe.ge 还是:hai.shi 应该:ying.gai",["能不能"]="帮我:bang.wo 再:zai 直接:zhi.jie",
+  ["输入法"]="词库:ci.ku 设置:she.zhi 候选框:hou.xuan.kuang",["帮我检查"]="一下:yi.xia 代码:dai.ma",["灰原"]="哀:ai",
+  ["大语言"]="模型:mo.xing",["显卡"]="驱动:qu.dong 温度:wen.du 占用率:zhan.yong.lv",["上下文"]="理解:li.jie 窗口:chuang.kou 长度:chang.du",
+  ["人工智能"]="模型:mo.xing 助手:zhu.shou",["代码"]="审查:shen.cha 补全:bu.quan",["游戏"]="性能:xing.neng 设置:she.zhi",
+  ["安装"]="完成:wan.cheng 路径:lu.jing",["请帮我"]="看看:kan.kan 检查:jian.cha",["我想"]="问一下:wen.yi.xia 试试:shi.shi",
+  ["怎么"]="回事:hui.shi 解决:jie.jue",["有没有"]="办法:ban.fa 时间:shi.jian",["明天"]="早上:zao.shang 晚上:wan.shang",
+  ["今天"]="下午:xia.wu 晚上:wan.shang",["系统"]="设置:she.zhi 更新:geng.xin",["内存"]="占用:zhan.yong 频率:pin.lv",
+  ["编译"]="失败:shi.bai 通过:tong.guo",["测试"]="结果:jie.guo 报告:bao.gao",["错误"]="提示:ti.shi 信息:xin.xi"
 }
 local function allowed(ctx)
   return ctx:get_option("miro_local_context") and not ctx:get_option("ascii_mode") and not ctx:get_option("traditionalization")
@@ -40,7 +40,7 @@ end
 local function sentence(prior)
   return (prior:gsub("^.*[,.!?;\r\n]",""):gsub("^.*。",""):gsub("^.*？",""):gsub("^.*！",""):gsub("^.*；",""):gsub("^.*，",""):gsub("^.*、",""))
 end
-local function learnPair(env,prior,code,text,selected,spelling)
+local function learnPair(env,prior,code,text,selected,spelling,reading)
   prior=sentence(prior)
   if #prior<3 or #text<3 or #text>12 or #code<2 or #code>16 or not code:match('^[a-z]+$') then return end
   local tail=prior:sub(-6)
@@ -51,6 +51,7 @@ local function learnPair(env,prior,code,text,selected,spelling)
       if spelling and not selected and entry.choices>0 and entry.word~=text then return end
       if entry.word==text then
         spelling=spelling or entry.spelling
+        reading=reading or entry.reading
         count=math.min(3,entry.count+1)
         choices=math.min(2,entry.choices+choices)
       end
@@ -58,7 +59,7 @@ local function learnPair(env,prior,code,text,selected,spelling)
       break
     end
   end
-  table.insert(env.recent,1,{context=prior,code=code,word=text,count=count,choices=choices,spelling=spelling})
+  table.insert(env.recent,1,{context=prior,code=code,word=text,count=count,choices=choices,spelling=spelling,reading=reading})
   env.recent[49]=nil
   return spelling
 end
@@ -66,16 +67,40 @@ end
 local function remembered(entry,prior)
   return entry.context==prior and (entry.choices>0 or entry.count>=2)
 end
-local function predict(env,prior,text)
+-- The leading dictionary pair (!) and other unshown pairs (+) both need
+-- at least two matching keys. Never expose them in the initial popup.
+local function prefixHints(env,size,hints,related,shown)
+  if related then
+    local mark="!"
+    for word in related:gmatch("%S+") do
+      local reading=env.sounds[word]
+      if reading and (not shown or not shown:find(" "..word.." ",1,true)) then
+        hints[#hints+1]=mark..reading..":"..word.."|"
+      end
+      mark="+"
+    end
+  end
+  if #hints>0 then return size.."|"..table.concat(hints) end
+end
+local function predict(env,prior,text,quiet)
   local combined=sentence(prior..text)
   if not utf8.len(combined) then return end
   local personal={}
   for _,entry in ipairs(env.recent) do
-    if (not entry.spelling or entry.spelling==entry.code) and remembered(entry,combined) then personal[#personal+1]=entry.word end
+    if (not entry.spelling or entry.spelling==entry.code) and remembered(entry,combined) then
+      local reading=entry.reading
+      if not reading then
+        local _,parts=lattice.learnedReading(entry.code,entry.word)
+        reading=parts
+      end
+      personal[#personal+1]=reading and entry.word..":"..reading or entry.word
+    end
     if #personal==3 then break end
   end
+  local related
   for size=math.min(8,utf8.len(combined)),#personal>0 and 1 or 2,-1 do
     local tail=combined:sub(utf8.offset(combined,-size))
+    related=related or env.related[tail]
     local bucket=env.common[tail:sub(-3)]
     local options=completions[tail]
     if not options and bucket then
@@ -86,14 +111,38 @@ local function predict(env,prior,text)
       options=table.concat(personal," ").." "..(options or "")
     end
     if options then
-      local chosen={}
-      for word in options:gmatch("%S+") do
-        if tail:sub(-#word)~=word and chosen[1]~=word and chosen[2]~=word then chosen[#chosen+1]=word end
+      local chosen,hints={},{}
+      for item in options:gmatch("%S+") do
+        local word,reading=item:match("^([^:]+):?([a-z.]*)$")
+        if word and tail:sub(-#word)~=word and chosen[1]~=word and chosen[2]~=word then
+          chosen[#chosen+1]=word
+          if reading=="" then reading=env.sounds[word] or "" end
+          if reading~="" then hints[#hints+1]=(quiet and "+" or "")..reading..":"..word.."|" end
+        end
         if #chosen==3 then break end
       end
-      if #chosen>0 then return table.concat(chosen," ") end
+      if #chosen>0 then
+        local menu=table.concat(chosen," ")
+        return not quiet and menu or nil,prefixHints(env,quiet and 0 or size,hints,related," "..menu.." ")
+      end
     end
   end
+  if related then return nil,prefixHints(env,0,{},related) end
+end
+
+local function hintReading(hints,text)
+  if not hints then return end
+  for reading,word in hints:gmatch('([a-z.]+):([^|]+)|') do
+    if word==text then return (reading:gsub('%.','')),reading end
+  end
+end
+
+local function afterCommit(env,ctx,prior,text,spelling,quiet)
+  readings(ctx,prior,text,spelling)
+  if not env.predict then return end
+  env.pending,env.hints=predict(env,prior,text,quiet)
+  -- Match the service's UTF-8 tail. An intervening edit invalidates the hints.
+  env.anchor=env.hints and (prior..text):sub(-96):gsub("^[\128-\191]+","") or nil
 end
 
 -- Hold a snapshot only during a local edit. A choice here is not a commit.
@@ -190,33 +239,57 @@ function M.init(env)
   ctx:set_property("miro_model",env.engine.schema.config:get_bool("miro/neural") and "1" or "")
   env.predict=env.engine.schema.config:get_bool("miro/predict")~=false
   env.remember=env.engine.schema.config:get_bool("miro/remember")
-  env.common,env.recent={},{}
-  local file=io.open(rime_api.get_user_data_dir().."/miro_rank.tsv","r")
+  env.common,env.recent,env.sounds,env.related={},{},{},{}
+  local file=env.predict and io.open(rime_api.get_user_data_dir().."/miro_rank.tsv","r")
   if file then
     for row in file:lines() do
       local word,choices=row:match("^!([^\t]+)\t([^\t]+)$")
       if word then
         local bin=word:sub(-3)
         env.common[bin]=(env.common[bin] or "").."|"..word.."="..choices
+      elseif row:sub(1,1)=="?" then
+        local term,reading=row:match("^%?([^\t]+)\t([a-z.]+)$")
+        if term then env.sounds[term]=reading end
+      elseif row:sub(1,1)=="@" then
+        local cue,terms=row:match("^@([^\t]+)\t([^\t]+)$")
+        if cue then env.related[cue]=terms end
       end
     end
     file:close()
   end
   env.hook=ctx.commit_notifier:connect(function(context)
     local vote,rewrite,retry=env.vote,env.rewrite,env.retry
+    local menuHints=env.hints
     env.rewrite,env.retry,env.last=nil,nil,nil
     if retry then context:set_property('miro_retry','') end
-    env.edit,env.vote,env.pending=nil,nil,nil
+    env.edit,env.vote,env.pending,env.hints,env.anchor=nil,nil,nil,nil,nil
     context:set_property("miro_locked","")
     context:set_property("miro_edit","")
-    if not allowed(context) or context.input=="~" then return end
+    if not allowed(context) then return end
     local text=context:get_commit_text()
+    local prior=context:get_property("miro_previous") or ""
+    if context.input=="~" then
+      context:set_property("miro_next","")
+      afterCommit(env,context,prior,text,hintReading(menuHints,text),true)
+      return
+    end
     if vote and env.remember and vote.raw==context.input and vote.text==text then
       memory.remember(vote.code,vote.word,true)
     end
-    local prior=context:get_property("miro_previous") or ""
-    local spelling
-    if env.remember then
+    local spelling,reading
+    local hints=context:get_property('miro_prefix')
+    if hints~='' then
+      local selected=context:get_selected_candidate()
+      if selected and selected.type=='miro_prefix' and text==selected.text then
+        spelling,reading=hintReading(hints,text)
+      end
+    end
+    if spelling then
+      -- A selected completion supplies its full reading, not a typo vote.
+      if env.remember then
+        learnPair(env,prior,spelling,text,context.composition:back().selected_index>0,nil,reading)
+      end
+    elseif env.remember then
       local segment=not context.composition:empty() and context.composition:back()
       if segment and segment.start==0 then
         local raw=context.input
@@ -246,8 +319,7 @@ function M.init(env)
         end
       end
     end
-    readings(context,prior,text,spelling)
-    if env.predict then env.pending=predict(env,prior,text) end
+    afterCommit(env,context,prior,text,spelling,false)
   end)
   env.focus=ctx.option_update_notifier:connect(function(context,name)
     if name=="miro_local_context" or name=="ascii_mode" or name=="traditionalization" then
@@ -265,7 +337,8 @@ function M.init(env)
         end
         if editing then context:clear() end
       end
-      env.pending=nil
+      env.pending,env.hints,env.anchor,env.activePrior=nil,nil,nil,nil
+      context:set_property("miro_prefix","")
       if context:get_property("miro_next")~="" then
         context:set_property("miro_next","")
         if context.input=="~" then context:clear() end
@@ -285,6 +358,10 @@ function M.init(env)
       env.vote=nil
     end
     if context.input=="" then
+      if env.activePrior then
+        env.activePrior=nil
+        context:set_property("miro_prefix","")
+      end
       env.edit,env.rewrite=nil,nil
       if env.retry then env.retry=nil context:set_property('miro_retry','') end
       context:set_property("miro_surround","")
@@ -292,7 +369,11 @@ function M.init(env)
       context:set_property("miro_span","")
       context:set_property("miro_pool","")
     end
-    if context.input~="~" and context:get_property("miro_next")~="" then context:set_property("miro_next","") end
+    if context.input~="~" and context:get_property("miro_next")~="" then
+      -- An external cancellation can clear the menu without a key event.
+      context:set_property("miro_next","")
+      env.hints,env.anchor=nil,nil
+    end
     if env.pending and context.input=="" and allowed(context) then
       local choices=env.pending
       env.pending=nil
@@ -302,6 +383,7 @@ function M.init(env)
   end)
 end
 function M.fini(env)
+  env.engine.context:set_property('miro_prefix','')
   env.engine.context:set_property('miro_recent','')
   env.engine.context:set_property('miro_preceding','')
   env.engine.context:set_property('miro_erased','')
@@ -320,6 +402,15 @@ function M.func(key,env)
   if key:release() then return 2 end
   lattice.begin()
   local k=key.keycode
+  if env.activePrior then
+    local name=key:repr()
+    if env.activePrior~=ctx:get_property('miro_previous') or not allowed(ctx) or
+       ctx:get_property('miro_click')~='' or name=='Left' or name=='Right' or
+       name=='Home' or name=='End' or name=='Delete' or name:match('^Control%+[vxzy]$') then
+      env.activePrior=nil
+      ctx:set_property('miro_prefix','')
+    end
+  end
   env.confirming=(k==32 or k>=49 and k<=57) and (key:repr()=='space' or key:repr():match('^[1-9]$'))
   if not allowed(ctx) and not ctx.commit_history:empty() then ctx.commit_history:clear() end
   if env.retry and ctx:get_property('miro_refresh')~='1' then
@@ -395,16 +486,35 @@ function M.func(key,env)
   local result=editKey(ctx,env,key)
   if result then return result end
   if ctx.input~="~" and ctx:get_property("miro_next")~="" then ctx:set_property("miro_next","") end
-  if ctx.input~="~" or ctx:get_property("miro_next")=="" then return 2 end
+  local shown=ctx.input=="~" and ctx:get_property("miro_next")~=""
+  if not shown and (ctx.input~="" or not env.hints) then return 2 end
+  -- The TSF client sends VK_SELECT to fetch a mouse commit. It must not
+  -- dismiss the suggestions just produced by that same selection.
+  if k==0xff60 then return shown and 1 or 2 end
   local choices=ctx:get_property("miro_next")
-  ctx:set_property("miro_next","")
-  ctx:clear()
+  local hints=env.hints
+  local anchor=env.anchor
+  env.hints,env.anchor=nil,nil
+  if shown then
+    ctx:set_property("miro_next","")
+    ctx:clear()
+  end
   if not allowed(ctx) then return 2 end
+  if hints and anchor==ctx:get_property('miro_previous') and key:repr():match("^[a-z]$") then
+    env.activePrior=anchor
+    ctx:set_property("miro_prefix",hints)
+  end
+  if not shown then return 2 end
   local num=tonumber(key:repr())
   local idx=0
   for option in choices:gmatch("%S+") do
     idx=idx+1
-    if idx==num then env.engine:commit_text(option) return 1 end
+    if idx==num then
+      local prior=ctx:get_property('miro_previous')
+      env.engine:commit_text(option)
+      afterCommit(env,ctx,prior,option,hintReading(hints,option),true)
+      return 1
+    end
   end
   if key:repr()=="Escape" then return 1 end
   return 2

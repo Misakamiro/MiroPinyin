@@ -382,6 +382,50 @@ local function distinct(input)
   end
 end
 
+-- Keep an incomplete prediction selectable without changing the typed pinyin.
+local function offerPrefix(top,raw,hints,protected,state)
+  local cue=tonumber(hints:match("^(%d+)|")) or 0
+  local best,score,strong,tied,slot=nil,0,false,false,2
+  for mark,reading,word in hints:gmatch("([!+]?)([a-z.]+):([^|]+)|") do
+    local shown=mark==""
+    if (shown or #raw>=2) and reading:byte()==raw:byte() then
+      local code=reading:gsub("%.","")
+      -- Exact spelling beats a prefix, which beats complete initials.
+      -- The one-point bonus only breaks ties in favour of a visible hint.
+      local match=0
+      if code==raw then match=6
+      elseif code:sub(1,#raw)==raw then match=4
+      elseif #raw>=2 and reading:gsub("([a-z])[a-z]*","%1"):gsub("%.","")==raw then match=2 end
+      if match>0 and shown then match=match+1 end
+      if match>score then
+        best,score,tied=word,match,false
+        local ending=reading:match("[a-z]+$")
+        local remaining=#code-#raw
+        -- An unshown expansion of a complete spelling must not displace
+        -- its first three alternatives, e.g. 他 / 她 / 它 when typing ta.
+        local literal=not shown and remaining>0 and (not state or state.valid)
+        slot=literal and 4 or 2
+        -- Omitting a whole syllable needs a long cue or the leading pair.
+        local enough=remaining<#ending and not literal
+        if remaining==#ending then enough=mark=="!" or shown and cue>=3 end
+        strong=match>=4 and #raw>=3 and enough
+      elseif match==score and word~=best then
+        tied=true
+      end
+    end
+  end
+  if not best or (score<4 and tied) then return end
+  local first=top[1]
+  if first.text==best then return end
+  local kind=first:get_genuine().type
+  local promote=strong and not tied and not protected and
+      (kind=='phrase' or kind=='sentence' or kind=='completion') and
+      best:sub(1,#first.text)~=first.text
+  local cand=Candidate("miro_prefix",0,#raw,best,"")
+  cand.preedit=first.preedit and first.preedit:gsub(" ","")==raw and first.preedit or raw
+  table.insert(top,promote and 1 or math.min(slot,#top+1),cand)
+end
+
 function M.func(input,env)
   local ctx=env.engine.context
   local raw=ctx.input
@@ -412,7 +456,9 @@ function M.func(input,env)
   end
   local prior=offset==0 and ctx:get_option('miro_local_context') and ctx:get_property('miro_previous') or ''
   local retry=offset==0 and raw~='' and ctx:get_property('miro_retry')==raw
-  if (not retry and #raw<4 and not env.acronyms[raw] and not env.openers[raw] and (#raw<2 or prior=='')) or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
+  local hints=prior~='' and ctx:get_property('miro_prefix') or ''
+  if #raw<2 and hints:sub(1,2)=='0|' then hints='' end
+  if (not retry and hints=='' and #raw<4 and not env.acronyms[raw] and not env.openers[raw] and (#raw<2 or prior=='')) or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
     for cand in distinct(input) do yield(cand) end
     return
   end
@@ -508,6 +554,9 @@ function M.func(input,env)
         offer(extra,explicit and recent==extra and 1 or slot)
         if alternate then offer(alternate,explicit and recent==alternate and 1 or 6) end
       end
+    end
+    if top[1] and hints~='' and not retry and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
+      offerPrefix(top,raw,hints,protected or explicit,state)
     end
     for _,cand in ipairs(top) do
       if not emitted[cand.text] then emitted[cand.text]=true yield(retry and tentative(cand,raw) or cand) end

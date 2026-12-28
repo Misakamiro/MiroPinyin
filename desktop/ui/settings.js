@@ -80,7 +80,7 @@ function appearance(){
 function inputSettings(){
   add("h2","智能输入");
   add("p",state.smartStatus||'智能模式在本机按拼音和前文排序。轻量模式使用基础拼音。');
-  toggle("Predict","下一词联想","智能模式下确认词语后显示常用搭配。数字选择，空格和继续输入会退出联想。",settings.Predict??true);
+  toggle("Predict","下一词联想","数字选联想词，空格或 Esc 关闭提示。继续输入时按拼音筛选。",settings.Predict??true);
   toggle("Remember","记住纠错选择","仅在本机保存短词、错拼和接受或跳过的次数。",settings.Remember??true);
   btn(actions(),"清除纠错偏好",()=>message("清除纠错偏好","将清除 Miro 的纠错统计并重新部署，保留个人短语和 Rime 学习记录。",()=>run("forget")));
   add('h2','按键与标点');

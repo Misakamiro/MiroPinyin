@@ -102,14 +102,15 @@ if __name__=='__main__':
             shutil.copytree(lab,clone,ignore=shutil.ignore_patterns('*.userdb*','miro_choices.stats*','user.yaml','*.log'))
             rank=clone/'lua/miro_rank.lua'
             body=rank.read_text('utf8')
-            start='local first=top[1]'
+            # Instrument the initial ranking pass, before prediction can add a word.
+            start='  if not first or first.start~=0 or first.type=='
             assert body.count(start)==1
             # The public Rime candidate structure does not expose the translator type.
-            rank.write_text(body.replace(start,start+'''
+            rank.write_text(body.replace(start,'''
   local kinds={}
   for i,v in ipairs(top) do kinds[i]=v.text..":"..v:get_genuine().type end
   ctx:set_property('test_types',table.concat(kinds,"|"))
-'''),'utf8')
+'''+start),'utf8')
             for phase in ('once','repeat','final'):
                 subprocess.run([sys.executable,'-B','-X','utf8',__file__,phase],
                                env=dict(os.environ,MIRO_LAB=str(clone)),check=True)
