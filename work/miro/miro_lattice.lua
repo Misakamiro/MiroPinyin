@@ -273,6 +273,58 @@ local function distance(a,b,lo,hi)
   end
 end
 
+-- Rime can commit a complete abbreviation. Only learn a spelling edit
+-- when every syllable of the replacement is a full reading of its Han.
+function M.retyped(bad,raw,cand)
+  if not cand or cand.start~=0 or cand._end~=#raw or #raw>16 or
+     not raw:match('^[a-z]+$') or not distance(bad,raw) then return false end
+  -- Extending a word or trimming its last letter is normal editing. Accept
+  -- a pure deletion only for an accidental repeated key at the end.
+  if raw:sub(1,#bad)==bad or bad:sub(1,#raw)==raw and bad:sub(-2,-2)~=bad:sub(-1) then return false end
+  local kind=cand:get_genuine().type
+  if kind~='phrase' and kind~='user_phrase' and kind~='sentence' then return false end
+  local text,pre=cand.text,cand.preedit or ''
+  if #text>12 or pre:gsub(' ','')~=raw then return false end
+  local at=1
+  for syl in pre:gmatch('[a-z]+') do
+    local char=text:sub(at,at+2)
+    local block=readings[char:sub(1,2)]
+    if not block or not block:find(char..syl..' ',1,true) then return false end
+    at=at+3
+  end
+  return at==#text+1
+end
+
+-- The persisted record has only the typed code and the chosen word.
+-- Check a bounded number of dictionary readings before restoring a word
+-- that is no longer on the page. Never invent a reading for a name.
+function M.learnedReading(raw,word)
+  if #raw>16 or #word>12 or #word%3~=0 or word:find('[%z\1-\127]') then return end
+  local remaining,found,ambiguous=32
+  local function match(at,key)
+    if at>#word then
+      remaining=remaining-1
+      if key==raw then return key end
+      if distance(raw,key) then
+        if found and key~=found then ambiguous=true end
+        found=key
+      end
+      return
+    end
+    local char=word:sub(at,at+2)
+    local block=readings[char:sub(1,2)]
+    if not block then return end
+    for syl in block:gmatch(char..'([a-z]+) ') do
+      if remaining<=0 then break end
+      local value=match(at+3,key..syl)
+      if value then return value end
+    end
+  end
+  local exact=match(1,'')
+  if exact then return exact end
+  if not ambiguous and remaining>0 then return found end
+end
+
 -- A confirmed correction is the next segment's left context. Reconstruct
 -- only an unambiguous reading, never the text of an unconfirmed candidate.
 function M.confirmed(code,text)
@@ -302,8 +354,27 @@ local function variants(env,raw,limit,lo,hi)
   -- For one insertion, deletion, substitution or adjacent swap at least one
   -- outer half survives. Exclude the middle boundary so a swap cannot hit both.
   local half=math.floor((#raw-1)/2)
+  local state=quick and env.graph and env.graph[#raw]
+  local boundary=hi or state and state.broken
+  local leading=boundary and boundary<=4 and #raw>=7 and #raw<=12
   for _,reverse in ipairs({false,true}) do
-    local block=bucket(env,raw,reverse,quick and 8192)
+    local block=bucket(env,raw,reverse,quick and (reverse and leading and 16384 or 8192))
+    -- A transposition near the start destroys the forward bucket key.
+    -- Probe at most three exact keys in the common part of the intact suffix.
+    if reverse and leading then
+      local window=block:sub(1,16384)
+      for pos=math.max(1,(lo or 1)-1),math.min(boundary,3) do
+        local pair=raw:sub(pos,pos+1)
+        if pair:reverse()~=pair then
+          local key=raw:sub(1,pos-1)..pair:reverse()..raw:sub(pos+2)
+          local word,n=window:match("\n"..key..":([^:\n]+):(%d+):")
+          if word and #word>=6 and tonumber(n)>=50000 and not seen[word] then
+            seen[word]=true
+            out[#out+1]={word=word,cost=1,weight=tonumber(n)}
+          end
+        end
+      end
+    end
     local stop=0
     local cursor,anchor=1,nil
     if half>=4 and not quick then anchor=reverse and raw:sub(-half)..":" or "\n"..raw:sub(1,half) end
@@ -429,6 +500,16 @@ function M.rescue(env,raw,top)
         word=hit
       end
     end
+    -- A repeated key can itself form a valid syllable. Keep the literal
+    -- sentence first and use only a spare slot for a common short reading.
+    if not word and state.valid and kind=='sentence' and #first.text>=12 and #raw>=7 and #raw<=12 then
+      local pos=raw:find('([a-z])%1')
+      if pos and pos<=4 then
+        local key=raw:sub(1,pos)..raw:sub(pos+2)
+        local hit,n=bucket(env,key,false,8192):match("\n"..key..":([^:\n]+):(%d+):")
+        if hit and #hit==6 and tonumber(n)>=50000 then word=hit end
+      end
+    end
     if not word and state.open and #raw<=18 and raw:match('[aeiouvng]$') then
       local suffix
       word,suffix=finishSyllable(env,raw)
@@ -442,7 +523,7 @@ function M.rescue(env,raw,top)
     return word,nil,strong
   end
   if not state.broken then return end
-  if first and (first.type=='miro' or first.type=='custom_phrase' or
+  if first and (first.type=='miro' or first.type=='miro_favorite' or first.type=='custom_phrase' or
       first:get_genuine().type=='user_phrase' or first.text:find('[a-zA-Z]')) then return end
   local full=first and first._end-first.start==#raw
   if full and first:get_genuine().type=='phrase' and
@@ -679,6 +760,48 @@ local function translate(env,code)
     break
   end
 end
+-- A partial candidate may leave the vowel of an unfinished syllable
+-- behind. Require a change from the dictionary leader or an attested
+-- compound across the commit boundary. Keep the original menu position.
+function M.contextTail(env,raw,prior,confirmed,top)
+  if env.unsupported or #raw<4 or #raw>16 or not raw:match('[aeiouvng]$') then return end
+  local code,left=confirmed:match('^([a-z]+):([^|]+)|')
+  if not left or #left<6 or prior:sub(-#left)~=left or #code+#raw>26 then return end
+  local key,word
+  for i,cand in ipairs(top) do
+    local pre=cand.preedit or ''
+    if cand.start==0 and cand._end<#raw and #cand.text>=6 and pre:match(' [a-z]h?$') and
+       pre:gsub(' ','')==raw:sub(1,cand._end) then
+      if not key then
+        -- The translator sees commit history even for an isolated word.
+        -- Use the frequency-ordered dictionary as the neutral comparison.
+        local plain,suffix=finishSyllable(env,raw)
+        if not suffix then return end
+        key=raw..suffix
+        local ok,full=pcall(translate,env,code..key)
+        if not ok then env.unsupported=true return end
+        if not full or full:sub(1,#left)~=left then return end
+        word=full:sub(#left+1)
+        if #plain~=#word then return end
+        if plain==word then
+          local joined=false
+          for spelling,prefix in confirmed:gmatch('([a-z]+):([^|]+)|') do
+            if #prefix>=6 and prior:sub(-#prefix)==prefix and
+               M.contains(env,spelling..key,prefix..word) then joined=true break end
+          end
+          if not joined then return end
+        end
+      end
+      if cand.text==word and M.contains(env,key,word) then
+        local complete=Candidate('miro_suggestion',0,#raw,word,cand.comment)
+        complete.preedit=pre..raw:sub(cand._end+1)
+        top[i]=complete
+        return
+      end
+    end
+  end
+end
+
 -- Ask the existing Rime translator about one ambiguous two-character word.
 -- The preceding text must survive the joint reading exactly. Only reorder
 -- complete alternatives already on the page, never rewrite committed text.

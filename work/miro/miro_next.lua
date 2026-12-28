@@ -1,5 +1,6 @@
 local M={}
 local lattice=require("miro_lattice")
+local memory=require("miro_memory")
 local completions={
   ["大数据"]="分析 平台",["我觉得"]="这个 还是 应该",["能不能"]="帮我 再 直接",
   ["输入法"]="词库 设置 候选框",["帮我检查"]="一下 代码",["灰原"]="哀",
@@ -21,11 +22,11 @@ end
 
 -- Keep only the readings of the last few confirmed chunks. The host must
 -- corroborate their text before the filter can use them for dictionary lookup.
-local function readings(ctx,prior,text)
-  local code=ctx.input
+local function readings(ctx,prior,text,confirmed)
+  local code=confirmed or ctx.input
   local value=''
   if #text<=12 and #text>=3 and shortHan(text) and #code<=24 and code:match('^[a-z]+$') then
-    code=lattice.confirmed(code,text)
+    if not confirmed then code=lattice.confirmed(code,text) end
     for spelling,word in ctx:get_property('miro_preceding'):gmatch('([a-z]+):([^|]+)|') do
       if #text+#word<=12 and #spelling+#code<=24 and prior:sub(-#word)==word then
         value=value..spelling..code..':'..word..text..'|'
@@ -39,7 +40,7 @@ end
 local function sentence(prior)
   return (prior:gsub("^.*[,.!?;\r\n]",""):gsub("^.*。",""):gsub("^.*？",""):gsub("^.*！",""):gsub("^.*；",""):gsub("^.*，",""):gsub("^.*、",""))
 end
-local function learnPair(env,prior,code,text,selected)
+local function learnPair(env,prior,code,text,selected,spelling)
   prior=sentence(prior)
   if #prior<3 or #text<3 or #text>12 or #code<2 or #code>16 or not code:match('^[a-z]+$') then return end
   local tail=prior:sub(-6)
@@ -47,7 +48,9 @@ local function learnPair(env,prior,code,text,selected)
   local count,choices=1,selected and 1 or 0
   for i,entry in ipairs(env.recent) do
     if entry.context==prior and entry.code==code then
+      if spelling and not selected and entry.choices>0 and entry.word~=text then return end
       if entry.word==text then
+        spelling=spelling or entry.spelling
         count=math.min(3,entry.count+1)
         choices=math.min(2,entry.choices+choices)
       end
@@ -55,8 +58,9 @@ local function learnPair(env,prior,code,text,selected)
       break
     end
   end
-  table.insert(env.recent,1,{context=prior,code=code,word=text,count=count,choices=choices})
+  table.insert(env.recent,1,{context=prior,code=code,word=text,count=count,choices=choices,spelling=spelling})
   env.recent[49]=nil
+  return spelling
 end
 
 local function remembered(entry,prior)
@@ -67,7 +71,7 @@ local function predict(env,prior,text)
   if not utf8.len(combined) then return end
   local personal={}
   for _,entry in ipairs(env.recent) do
-    if remembered(entry,combined) then personal[#personal+1]=entry.word end
+    if (not entry.spelling or entry.spelling==entry.code) and remembered(entry,combined) then personal[#personal+1]=entry.word end
     if #personal==3 then break end
   end
   for size=math.min(8,utf8.len(combined)),#personal>0 and 1 or 2,-1 do
@@ -199,23 +203,50 @@ function M.init(env)
     file:close()
   end
   env.hook=ctx.commit_notifier:connect(function(context)
-    local vote=env.vote
+    local vote,rewrite,retry=env.vote,env.rewrite,env.retry
+    env.rewrite,env.retry,env.last=nil,nil,nil
+    if retry then context:set_property('miro_retry','') end
     env.edit,env.vote,env.pending=nil,nil,nil
     context:set_property("miro_locked","")
     context:set_property("miro_edit","")
     if not allowed(context) or context.input=="~" then return end
     local text=context:get_commit_text()
     if vote and env.remember and vote.raw==context.input and vote.text==text then
-      require("miro_memory").remember(vote.code,vote.word,true)
+      memory.remember(vote.code,vote.word,true)
     end
     local prior=context:get_property("miro_previous") or ""
-    readings(context,prior,text)
+    local spelling
     if env.remember then
       local segment=not context.composition:empty() and context.composition:back()
       if segment and segment.start==0 then
-        learnPair(env,prior,context.input,text,segment.selected_index>0)
+        local raw=context.input
+        local confirmed=env.confirming or context:get_property('miro_mouse_select')=='1'
+        local cand=confirmed and context:get_selected_candidate()
+        local whole=cand and cand.start==0 and cand._end==#raw and text==cand.text
+        local elapsed=rewrite and os.time()-rewrite.time
+        if whole and rewrite and prior==rewrite.prior and elapsed>=0 and elapsed<=12 and
+           lattice.retyped(rewrite.code,raw,cand) then
+          if learnPair(env,prior,rewrite.code,text,false,raw) then
+            memory.remember(rewrite.code,text,true)
+          end
+        end
+        local replaced=whole and retry and raw==retry.code and prior==retry.prior and
+                       text~=retry.word and cand.type=='miro_retry'
+        local counted
+        if replaced and retry.counted then memory.remember(raw,retry.word,false) end
+        if whole and (cand.type=='miro_practice' or replaced) then
+          counted=memory.remember(raw,text,true)
+        end
+        spelling=learnPair(env,prior,raw,text,replaced or segment.selected_index>0,replaced and raw or nil)
+        if whole and cand.type=='miro_habit' then spelling=lattice.learnedReading(raw,text) end
+        if whole and #raw>=2 and #raw<=16 and raw:match('^[a-z]+$') and #text<=12 and shortHan(text) then
+          env.last={code=raw,word=text,prior=prior,preceding=context:get_property('miro_preceding'),
+                    manual=segment.selected_index>0 and cand.type~='miro_retry',counted=counted,
+                    deleted=0,time=os.time()}
+        end
       end
     end
+    readings(context,prior,text,spelling)
     if env.predict then env.pending=predict(env,prior,text) end
   end)
   env.focus=ctx.option_update_notifier:connect(function(context,name)
@@ -226,9 +257,10 @@ function M.init(env)
         env.recent={}
         context:set_property('miro_recent','')
         local editing=env.edit
-        env.edit,env.vote=nil,nil
+        env.edit,env.vote,env.rewrite=nil,nil,nil
+        env.last,env.retry=nil,nil
         lattice.forget()
-        for _,property in ipairs({"miro_locked","miro_click","miro_edit","miro_surround","miro_previous","miro_preceding","miro_span","miro_pool","miro_best","miro_refresh"}) do
+        for _,property in ipairs({"miro_locked","miro_click","miro_edit","miro_surround","miro_previous","miro_preceding","miro_span","miro_pool","miro_best","miro_refresh","miro_retry","miro_erased","miro_counted"}) do
           context:set_property(property,"")
         end
         if editing then context:clear() end
@@ -253,7 +285,8 @@ function M.init(env)
       env.vote=nil
     end
     if context.input=="" then
-      env.edit=nil
+      env.edit,env.rewrite=nil,nil
+      if env.retry then env.retry=nil context:set_property('miro_retry','') end
       context:set_property("miro_surround","")
       context:set_property("miro_edit","")
       context:set_property("miro_span","")
@@ -271,6 +304,9 @@ end
 function M.fini(env)
   env.engine.context:set_property('miro_recent','')
   env.engine.context:set_property('miro_preceding','')
+  env.engine.context:set_property('miro_erased','')
+  env.engine.context:set_property('miro_retry','')
+  env.engine.context:set_property('miro_counted','')
   env.engine.context:set_property("miro_model","")
   env.engine.context:set_property("miro_ready","")
   env.hook:disconnect()
@@ -283,9 +319,61 @@ function M.func(key,env)
   local ctx=env.engine.context
   if key:release() then return 2 end
   lattice.begin()
+  local k=key.keycode
+  env.confirming=(k==32 or k>=49 and k<=57) and (key:repr()=='space' or key:repr():match('^[1-9]$'))
   if not allowed(ctx) and not ctx.commit_history:empty() then ctx.commit_history:clear() end
+  if env.retry and ctx:get_property('miro_refresh')~='1' then
+    local age=os.time()-env.retry.time
+    if age<0 or age>12 or not (env.confirming or key:repr():match('^[a-z]$') and
+       env.retry.code:sub(1,#ctx.input+1)==ctx.input..key:repr()) then
+      env.retry=nil
+      ctx:set_property('miro_retry','')
+    end
+  end
+  if env.remember and (env.rewrite or key.keycode==0xff08) and ctx:get_property('miro_refresh')~='1' then
+    local name,raw=key:repr(),ctx.input
+    if env.edit or raw=='' or raw=='~' or not allowed(ctx) or
+       ctx:get_property('miro_locked')~='' or ctx.caret_pos~=#raw then
+      env.rewrite=nil
+    elseif name=='BackSpace' then
+      if not env.rewrite or env.rewrite.typing then
+        local seg=not ctx.composition:empty() and ctx.composition:back()
+        local prior=ctx:get_property('miro_previous')
+        env.rewrite=nil
+        if seg and seg.start==0 and prior~='' and #raw>=3 and #raw<=16 and raw:match('^[a-z]+$') then
+          env.rewrite={code=raw,prior=prior,time=os.time()}
+        end
+      end
+    elseif name:match('^[a-z]$') then
+      env.rewrite.typing=true
+    elseif name~='space' and not name:match('^[1-9]$') then
+      env.rewrite=nil
+    end
+  end
   if ctx.input=='' or ctx.input=='~' then
     local name=key:repr()
+    -- A key alone cannot prove what the host actually deleted. Only the
+    -- input component can confirm an uninterrupted sequence of deletions.
+    local last=env.last
+    local erased=ctx:get_property('miro_erased')
+    if erased~='' then ctx:set_property('miro_erased','') end
+    if last and k~=0xff60 then
+      if name=='BackSpace' then
+        if last.deleted==0 and last.manual then last.counted=ctx:get_property('miro_counted')=='1' end
+        last.deleted=last.deleted+1
+      else
+        local age=os.time()-last.time
+        if tonumber(erased)==last.deleted and last.deleted*3==#last.word and age>=0 and age<=5 and
+           name==last.code:sub(1,1) and allowed(ctx) then
+          env.retry=last
+          env.retry.time=os.time()
+          ctx:set_property('miro_retry',last.code)
+          ctx:set_property('miro_previous',last.prior)
+          ctx:set_property('miro_preceding',last.preceding)
+        end
+        env.last=nil
+      end
+    end
     if moves[name] or name:match('^Control%+[vxzy]$') then
       ctx.commit_history:clear()
       ctx:set_property('miro_previous','')
@@ -295,9 +383,10 @@ function M.func(key,env)
     if env.remember and #env.recent>0 and allowed(ctx) then
       local prior=sentence(ctx:get_property('miro_previous'))
       for _,entry in ipairs(env.recent) do
-        if remembered(entry,prior) then
+        if remembered(entry,prior) or entry.spelling and entry.context==prior then
           if nextWord=='' then nextWord=prior..'|' end
-          nextWord=nextWord..entry.code..':'..entry.choices..':'..entry.word..'|'
+          local mark=entry.spelling and 'r' or entry.choices
+          nextWord=nextWord..entry.code..':'..mark..':'..entry.word..'|'
         end
       end
     end

@@ -293,7 +293,7 @@ public sealed partial class Manager {
                 if(cfg[hook]?.ToString()==predictor)cfg.Remove(hook);
                 cfg["miro/remember"]=o.Smart&&o.Remember;
                 cfg["miro/predict"]=o.Smart&&o.Predict;
-                ConfigureCollection(cfg,o.Smart,files.GetValueOrDefault("rime_ice.schema.yaml"));
+                ConfigureTranslators(cfg,o.Smart,files.GetValueOrDefault("rime_ice.schema.yaml"));
                 if(o.Smart){
                     cfg["miro/neural"]??=true;
                     if(cfg.ContainsKey(hook))throw new InvalidDataException("现有按键处理器占用了智能输入位置。请保留原配置，改用轻量模式，或在配置编辑器中调整处理顺序。");
@@ -326,10 +326,10 @@ public sealed partial class Manager {
                     cfg["translator/contextual_suggestions"]=true;cfg["translator/max_homophones"]=7;
                 }else foreach(var k in new[]{"grammar","translator/contextual_suggestions","translator/max_homophones"})cfg.Remove(k);
                 var list=cfg["engine/translators/+"]?.DeepClone().AsArray()??new JsonArray();
-                foreach(var entry in list.Where(x=>x?.ToString() is "lua_translator@*miro" or "table_translator@miro_terms").ToArray())list.Remove(entry);
+                foreach(var entry in list.Where(x=>x?.ToString() is PersonalTranslator or "table_translator@miro_terms").ToArray())list.Remove(entry);
                 edits["lua/miro.lua"]=Text(z,"lua/miro.lua");
                 cfg["miro/mixed"]=o.Mixed;
-                list.Add("lua_translator@*miro");
+                if(cfg[PersonalPosition]?.ToString()!=PersonalTranslator)list.Add(PersonalTranslator);
                 cfg["recognizer/patterns/miro"]=o.Smart&&o.Predict?"^(~|;[a-z]*|webview2|winui3|directx12?)$":"^(;[a-z]*|webview2|winui3|directx12?)$";
                 if(o.Mixed){
                     edits["miro_terms.txt"]=Text(z,"miro_terms.txt");

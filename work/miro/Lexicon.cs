@@ -10,9 +10,12 @@ public sealed partial class Manager {
     internal const string Lexicon = "miro_lex.idx";
     const int Buckets = 26 * 26 * 26;
 
-    internal void ConfigureCollection(JsonObject patch,bool smart,string? source=null) {
+    const string PersonalTranslator="lua_translator@*miro";
+    const string PersonalPosition="engine/translators/@before 1";
+    internal void ConfigureTranslators(JsonObject patch,bool smart,string? source=null) {
         const string mine="lua_translator@*miro_gc";
         const string prefix="engine/translators/@";
+        if(patch[PersonalPosition]?.ToString()==PersonalTranslator)patch.Remove(PersonalPosition);
         foreach(var entry in patch.Where(x=>x.Key.StartsWith(prefix)&&x.Value?.ToString()==mine).ToArray())
             patch.Remove(entry.Key);
         if(!smart||patch.ContainsKey("engine")||patch.ContainsKey("engine/translators")||
@@ -29,6 +32,10 @@ public sealed partial class Manager {
             for(int idx=0;idx<names.Children.Count;idx++){
                 if(names.Children[idx] is YamlScalarNode {Value:"lua_translator@*force_gc"}){
                     patch[prefix+idx]=mine;
+                    // The script translator can exhaust its homophones before a
+                    // later personal pin is seen. Replace GC before inserting.
+                    if(idx>1&&names.Children[1] is YamlScalarNode {Value:"script_translator"})
+                        patch[PersonalPosition]=PersonalTranslator;
                     return;
                 }
             }

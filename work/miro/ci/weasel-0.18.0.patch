@@ -58,7 +58,13 @@ diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
    RimeSessionId session_id;
  };
  typedef std::map<DWORD, SessionStatus> SessionStatusMap;
-@@ -66,7 +71,8 @@
+@@ -61,12 +66,14 @@
+   virtual bool ChangePage(bool backward, WeaselSessionId ipc_id, EatLine eat);
+   virtual void FocusIn(DWORD param, WeaselSessionId ipc_id);
+   virtual void FocusOut(DWORD param, WeaselSessionId ipc_id);
++  void ConfirmErase(DWORD length, WeaselSessionId ipc_id) override;
+   virtual void UpdateInputPosition(RECT const& rc, WeaselSessionId ipc_id);
+   virtual void StartMaintenance();
    virtual void EndMaintenance();
    virtual void SetOption(WeaselSessionId ipc_id,
                           const std::string& opt,
@@ -68,7 +74,7 @@ diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
    virtual void UpdateColorTheme(BOOL darkMode);
 
    void OnUpdateUI(std::function<void()> const& cb);
-@@ -74,13 +80,14 @@
+@@ -74,13 +81,14 @@
   private:
    void _Setup();
    bool _IsDeployerRunning();
@@ -115,7 +121,14 @@ diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
 
  #define WEASEL_IPC_METADATA_SIZE 1024
  #define WEASEL_IPC_BUFFER_SIZE (4 * 1024)
-@@ -38,6 +38,18 @@
+@@ -32,12 +32,25 @@
+   WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
+   WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
+   WEASEL_IPC_CHANGE_PAGE,
++  WEASEL_IPC_CONFIRM_ERASE,
+   WEASEL_IPC_LAST_COMMAND
+ };
+
  // Posted by WeaselTrayIcon to the server window so that Shell_NotifyIcon runs
  // on the server message thread instead of a pipe worker thread.
  #define WM_WEASEL_SERVICE_NOTIFY (WEASEL_IPC_LAST_COMMAND + 200)
@@ -134,7 +147,11 @@ diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
 
  namespace weasel {
  struct PipeMessage {
-@@ -83,7 +95,8 @@
+@@ -80,10 +93,12 @@
+   }
+   virtual void FocusIn(DWORD param, DWORD session_id) {}
+   virtual void FocusOut(DWORD param, DWORD session_id) {}
++  virtual void ConfirmErase(DWORD length, DWORD session_id) {}
    virtual void UpdateInputPosition(RECT const& rc, DWORD session_id) {}
    virtual void StartMaintenance() {}
    virtual void EndMaintenance() {}
@@ -144,7 +161,7 @@ diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
    virtual void UpdateColorTheme(BOOL darkMode) {}
  };
 
-@@ -139,7 +152,7 @@
+@@ -139,9 +154,10 @@
    // 更新输入位置
    void UpdateInputPosition(RECT const& rc);
    // 输入窗口获得焦点
@@ -152,7 +169,10 @@ diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
 +  void FocusIn(DWORD caps = 0);
    // 输入窗口失去焦点
    void FocusOut();
++  void ConfirmErase(DWORD length);
    // 托盤菜單
+   void TrayCommand(UINT menuId);
+   // 读取server返回的数据
 diff --git a/include/WeaselIPCData.h b/include/WeaselIPCData.h
 --- a/include/WeaselIPCData.h
 +++ b/include/WeaselIPCData.h
@@ -469,7 +489,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    _UpdateUI(ipc_id);
    m_active_session = ipc_id;
  }
-@@ -318,7 +465,14 @@
+@@ -318,7 +465,17 @@
               << ", index = " << index;
    if (m_disabled)
      return;
@@ -480,14 +500,29 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 +  auto raw = rime_api->get_input(sid);
 +  if (index < 9 && (editing[0] == '1' || (raw && std::string(raw) == "~")))
 +    rime_api->process_key(sid, int('1' + index), 0);
-+  else
++  else {
++    rime_api->set_property(sid, "miro_mouse_select", "1");
 +    rime_api->select_candidate_on_current_page(sid, index);
++    rime_api->set_property(sid, "miro_mouse_select", "");
++  }
  }
 
  bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
-@@ -346,15 +500,31 @@
+@@ -345,16 +502,44 @@
+   return res;
  }
 
++void RimeWithWeaselHandler::ConfirmErase(DWORD length, WeaselSessionId ipc_id) {
++  if (m_disabled || !ipc_id || ipc_id != m_active_session || length < 1 || length > 4)
++    return;
++  auto sid = to_session_id(ipc_id);
++  if (!sid || !rime_api->get_option(sid, "miro_local_context") ||
++      rime_api->get_option(sid, "ascii_mode")) return;
++  const char* raw = rime_api->get_input(sid);
++  if (!raw || !*raw)
++    rime_api->set_property(sid, "miro_erased", std::to_string(length).c_str());
++}
++
  void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
 +  miro.reset();
    DLOG(INFO) << "Focus in: ipc_id = " << ipc_id
@@ -497,6 +532,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 +  auto sid = to_session_id(ipc_id);
 +  if (sid) {
 +    get_session_status(ipc_id).miroInput.clear();
++    rime_api->set_property(sid, "miro_erased", "");
 +    rime_api->set_property(sid, "miro_previous", "");
 +    rime_api->set_option(sid, "miro_local_context", client_caps == 0x4D13);
 +  }
@@ -517,7 +553,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
    if (m_ui)
      m_ui->Hide();
-@@ -393,20 +563,24 @@
+@@ -393,20 +578,24 @@
        reinterpret_cast<RimeWithWeaselHandler*>(context_object);
    if (!self || !message_type || !message_value)
      return;
@@ -553,7 +589,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
  }
 
  void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
-@@ -492,7 +666,11 @@
+@@ -492,7 +681,11 @@
 
  void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,
                                        const std::string& opt,
@@ -566,7 +602,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    // from no-session client, not actual typing session
    if (!ipc_id) {
      if (m_global_ascii_mode && opt == "ascii_mode") {
-@@ -506,7 +684,8 @@
+@@ -506,7 +699,8 @@
    }
    // refresh UI (and tray icon) so the option change takes effect immediately,
    // e.g. when toggling ascii_mode from the TSF language bar
@@ -576,7 +612,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
  }
 
  void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
-@@ -514,7 +693,7 @@
+@@ -514,7 +708,7 @@
  }
 
  bool RimeWithWeaselHandler::_IsDeployerRunning() {
@@ -585,7 +621,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
    if (hMutex) {
      CloseHandle(hMutex);
-@@ -522,12 +701,13 @@
+@@ -522,12 +716,13 @@
    return deployer_detected;
  }
 
@@ -600,7 +636,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    Context weasel_context;
 
    RimeSessionId session_id = to_session_id(ipc_id);
-@@ -536,6 +716,9 @@
+@@ -536,6 +731,9 @@
      weasel_status.disabled = m_disabled;
 
    _GetStatus(weasel_status, ipc_id, weasel_context);
@@ -610,7 +646,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 
    SessionStatus& session_status = get_session_status(ipc_id);
    if (rime_api->get_option(session_id, "inline_preedit"))
-@@ -543,7 +726,7 @@
+@@ -543,7 +741,7 @@
    else
      session_status.style.client_caps &= ~INLINE_PREEDIT_CAPABLE;
 
@@ -619,7 +655,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      m_ui->Hide();
      m_ui->Update(weasel_context, weasel_status);
    }
-@@ -674,9 +857,10 @@
+@@ -674,9 +872,10 @@
      _UpdateInlinePreeditStatus(ipc_id);
  }
 
@@ -632,7 +668,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      return m_ui->IsCountingDown();
    // show as auxiliary string
    std::wstring& tips(ctx.aux.str);
-@@ -695,25 +879,23 @@
+@@ -695,25 +894,23 @@
      else if (m_message_value == "failure") {
        if (GetThreadUILanguage() ==
            MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
@@ -666,7 +702,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 
      if (m_message_value == "full_shape" || m_message_value == "!full_shape")
        status.type = FULL_SHAPE;
-@@ -721,7 +903,7 @@
+@@ -721,7 +918,7 @@
    auto counter = m_ui->IsCountingDown();
    if (!show_icon && counter)
      return counter;
@@ -675,7 +711,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    auto falways = m_show_notifications.find("always");
    if ((!add_session && (foption != m_show_notifications.end() ||
                          falways != m_show_notifications.end())) ||
-@@ -745,7 +927,8 @@
+@@ -745,7 +942,8 @@
    return wtou8(std::wstring(buffer));
  }
 
@@ -685,7 +721,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    std::wstring body;
    body.reserve(4096);
    std::vector<const char*> actions;
-@@ -755,6 +938,20 @@
+@@ -755,6 +953,20 @@
    RimeSessionId session_id = session_status.session_id;
    RIME_STRUCT(RimeCommit, commit);
    if (rime_api->get_commit(session_id, &commit)) {
@@ -706,7 +742,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      actions.push_back("commit");
      std::wstring commit_text_w = escape_string(u8tow(commit.text));
      body.append(L"commit=").append(commit_text_w).append(L"\n");
-@@ -766,6 +963,11 @@
+@@ -766,6 +978,11 @@
    static const std::wstring Bool_wstring[] = {L"0", L"1"};
    if (rime_api->get_status(session_id, &status)) {
      is_composing = !!status.is_composing;
@@ -718,7 +754,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      actions.push_back("status");
      body.append(L"status.ascii_mode=")
          .append(Bool_wstring[!!status.is_ascii_mode])
-@@ -795,7 +997,16 @@
+@@ -795,7 +1012,16 @@
    }
 
    RIME_STRUCT(RimeContext, ctx);
@@ -736,7 +772,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      bool has_candidates = ctx.menu.num_candidates > 0;
      CandidateInfo cinfo;
      if (has_candidates) {
-@@ -810,6 +1021,45 @@
+@@ -810,6 +1036,45 @@
          return std::to_wstring(utf8towcslen(u8str, len));
        };
        actions.push_back("ctx");
@@ -782,7 +818,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
        switch (session_status.style.preedit_type) {
          case UIStyle::PREVIEW: {
            if (ctx.commit_text_preview) {
-@@ -832,6 +1082,7 @@
+@@ -832,6 +1097,7 @@
            // no preview, fall back to composition
          }
          case UIStyle::COMPOSITION: {
@@ -1169,7 +1205,7 @@ diff --git a/WeaselIPC/WeaselClientImpl.cpp b/WeaselIPC/WeaselClientImpl.cpp
                      (LPCTSTR)GetCurrentModule, &hModule);
 
    return hModule;
-@@ -129,8 +129,7 @@
+@@ -129,13 +129,16 @@
    _SendMessage(WEASEL_IPC_UPDATE_INPUT_POS, compressed_rect, session_id);
  }
 
@@ -1179,7 +1215,16 @@ diff --git a/WeaselIPC/WeaselClientImpl.cpp b/WeaselIPC/WeaselClientImpl.cpp
    _SendMessage(WEASEL_IPC_FOCUS_IN, client_caps, session_id);
  }
 
-@@ -147,7 +146,7 @@
+ void ClientImpl::FocusOut() {
+   _SendMessage(WEASEL_IPC_FOCUS_OUT, 0, session_id);
++}
++
++void ClientImpl::ConfirmErase(DWORD length) {
++  if (_Active()) _SendMessage(WEASEL_IPC_CONFIRM_ERASE, length, session_id);
+ }
+
+ void ClientImpl::TrayCommand(UINT menuId) {
+@@ -147,7 +150,7 @@
      return;
 
    _WriteClientInfo();
@@ -1188,7 +1233,7 @@ diff --git a/WeaselIPC/WeaselClientImpl.cpp b/WeaselIPC/WeaselClientImpl.cpp
    session_id = ret;
  }
 
-@@ -248,8 +247,8 @@
+@@ -248,14 +251,18 @@
    m_pImpl->UpdateInputPosition(rc);
  }
 
@@ -1199,18 +1244,30 @@ diff --git a/WeaselIPC/WeaselClientImpl.cpp b/WeaselIPC/WeaselClientImpl.cpp
  }
 
  void Client::FocusOut() {
+   m_pImpl->FocusOut();
+ }
+
++void Client::ConfirmErase(DWORD length) {
++  m_pImpl->ConfirmErase(length);
++}
++
+ void Client::StartSession() {
+   m_pImpl->StartSession();
+ }
 diff --git a/WeaselIPC/WeaselClientImpl.h b/WeaselIPC/WeaselClientImpl.h
 --- a/WeaselIPC/WeaselClientImpl.h
 +++ b/WeaselIPC/WeaselClientImpl.h
-@@ -24,7 +24,7 @@
+@@ -24,8 +24,9 @@
    bool HighlightCandidateOnCurrentPage(size_t index);
    bool ChangePage(bool backward);
    void UpdateInputPosition(RECT const& rc);
 -  void FocusIn();
 +  void FocusIn(DWORD caps = 0);
    void FocusOut();
++  void ConfirmErase(DWORD length);
    void TrayCommand(UINT menuId);
    bool GetResponseData(ResponseHandler const& handler);
+
 diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServerImpl.cpp
 --- a/WeaselIPCServer/WeaselServerImpl.cpp
 +++ b/WeaselIPCServer/WeaselServerImpl.cpp
@@ -1262,6 +1319,26 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServer
    Stop();
    return 0;
  }
+@@ -263,6 +267,11 @@
+   if (!m_pRequestHandler)
+     return 0;
+   m_pRequestHandler->FocusOut(wParam, lParam);
++  return 0;
++}
++
++DWORD ServerImpl::OnConfirmErase(WEASEL_IPC_COMMAND, DWORD length, DWORD session) {
++  if (m_pRequestHandler) m_pRequestHandler->ConfirmErase(length, session);
+   return 0;
+ }
+
+@@ -402,6 +411,7 @@
+   PIPE_MSG_HANDLE(WEASEL_IPC_SHUTDOWN_SERVER, OnShutdownServer)
+   PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_IN, OnFocusIn)
+   PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_OUT, OnFocusOut)
++  PIPE_MSG_HANDLE(WEASEL_IPC_CONFIRM_ERASE, OnConfirmErase)
+   PIPE_MSG_HANDLE(WEASEL_IPC_UPDATE_INPUT_POS, OnUpdateInputPosition)
+   PIPE_MSG_HANDLE(WEASEL_IPC_START_MAINTENANCE, OnStartMaintenance)
+   PIPE_MSG_HANDLE(WEASEL_IPC_END_MAINTENANCE, OnEndMaintenance)
 diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
 --- a/WeaselServer/WeaselServer.cpp
 +++ b/WeaselServer/WeaselServer.cpp
@@ -1709,7 +1786,7 @@ diff --git a/WeaselTSF/Composition.cpp b/WeaselTSF/Composition.cpp
  }
 
  /* Update Composition */
-@@ -338,65 +377,76 @@
+@@ -338,65 +377,83 @@
                           const std::wstring& text)
        : CEditSession(pTextService, pContext),
          _text(text),
@@ -1777,7 +1854,14 @@ diff --git a/WeaselTSF/Composition.cpp b/WeaselTSF/Composition.cpp
 +        if (tail.size() > 12) tail.erase(0, tail.size() - 12);
 +        if (!tail.empty() && IS_LOW_SURROGATE(tail.front())) tail.erase(0, 1);
 +      }
++      service._miroLast = service._miroRemoved = 0;
++      service._miroErase = nullptr;
 +      if (!service.MiroCheckCaret(_pContext, ec)) service._ResetMiroContext();
++      else if (!_text.empty() && _text.size() <= 4 &&
++               std::all_of(_text.begin(), _text.end(), [](wchar_t c) { return c >= 0x3400 && c <= 0x9fff; })) {
++        service._miroLast = static_cast<DWORD>(_text.size());
++        service._miroCommitTime = GetTickCount64();
++      }
 +    }
 +  }
 +  return result;
@@ -1825,7 +1909,7 @@ diff --git a/WeaselTSF/Composition.cpp b/WeaselTSF/Composition.cpp
  }
 
  /* Composition State */
-@@ -437,7 +487,60 @@
+@@ -437,7 +494,60 @@
  }
 
  void WeaselTSF::_FinalizeComposition() {
@@ -2120,7 +2204,7 @@ diff --git a/WeaselTSF/Globals.cpp b/WeaselTSF/Globals.cpp
 diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
 --- a/WeaselTSF/KeyEventSink.cpp
 +++ b/WeaselTSF/KeyEventSink.cpp
-@@ -8,10 +8,16 @@
+@@ -8,21 +8,39 @@
  static BOOL prevfEaten = FALSE;
  static int keyCountToSimulate = 0;
 
@@ -2129,7 +2213,7 @@ diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
 +  if (_miroFocus && (context != _miroContext || GetFocus() != _miroFocus ||
 +      (_miroWriting && !(lParam & 0x80000000)) || wParam == VK_RETURN ||
 +      wParam == VK_TAB || (!_IsComposing() && (wParam == VK_ESCAPE ||
-+      wParam == VK_BACK || wParam == VK_DELETE ||
++      wParam == VK_DELETE ||
 +      (wParam >= VK_PRIOR && wParam <= VK_DOWN))))) _ResetMiroContext();
    // when _IsKeyboardDisabled don't eat the key,
    // when keyboard closable and keyboard closed, don't eat the key
@@ -2138,7 +2222,39 @@ diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
      *pfEaten = FALSE;
      return;
    }
-@@ -63,6 +69,7 @@
+
+   // if server connection is Not OK, don't eat it.
+   if (!_EnsureServerConnected()) {
++    _ResetMiroContext();
+     *pfEaten = FALSE;
+     return;
+   }
+   weasel::KeyEvent ke;
+-  GetKeyboardState(_lpbKeyState);
++  const bool keysKnown = GetKeyboardState(_lpbKeyState) != FALSE;
++  if (_miroFocus && !(lParam & 0x80000000)) {
++    if (_miroErase || (_miroRemoved && wParam != VK_BACK)) {
++      _ResetMiroContext();
++    } else if (wParam == VK_BACK && !_IsComposing()) {
++      const bool modified = !keysKnown || ((_lpbKeyState[VK_SHIFT] | _lpbKeyState[VK_CONTROL] |
++          _lpbKeyState[VK_MENU] | _lpbKeyState[VK_LWIN] | _lpbKeyState[VK_RWIN]) & 0x80);
++      if (modified || !MiroBeginErase(context)) _ResetMiroContext();
++    } else {
++      _miroLast = 0;
++    }
++  }
+   if (!ConvertKeyEvent(static_cast<UINT>(wParam), lParam, _lpbKeyState, ke)) {
+     /* Unknown key event */
+     *pfEaten = FALSE;
+@@ -36,6 +54,7 @@
+     }
+     if (!keyCountToSimulate)
+       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
++    if (_miroErase && *pfEaten) _ResetMiroContext();
+
+     if (ke.keycode == ibus::Caps_Lock) {
+       if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
+@@ -63,6 +82,7 @@
  }
 
  STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
@@ -2146,7 +2262,7 @@ diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
    if (fForeground)
      m_client.FocusIn();
    else {
-@@ -92,7 +99,7 @@
+@@ -92,7 +112,7 @@
      *pfEaten = TRUE;
      return S_OK;
    }
@@ -2155,7 +2271,7 @@ diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
    _UpdateComposition(pContext);
    if (*pfEaten)
      _fTestKeyDownPending = TRUE;
-@@ -108,7 +115,7 @@
+@@ -108,7 +128,7 @@
      _fTestKeyDownPending = FALSE;
      *pfEaten = TRUE;
    } else {
@@ -2164,7 +2280,7 @@ diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
      _UpdateComposition(pContext);
    }
    return S_OK;
-@@ -123,7 +130,7 @@
+@@ -123,7 +143,7 @@
      *pfEaten = TRUE;
      return S_OK;
    }
@@ -2173,7 +2289,7 @@ diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
    _UpdateComposition(pContext);
    if (*pfEaten)
      _fTestKeyUpPending = TRUE;
-@@ -139,7 +146,7 @@
+@@ -139,7 +159,7 @@
      _fTestKeyUpPending = FALSE;
      *pfEaten = TRUE;
    } else {
@@ -2494,16 +2610,22 @@ diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
 
    BOOL _InitPreservedKey();
    void _UninitPreservedKey();
-@@ -210,6 +218,30 @@
+@@ -210,6 +218,38 @@
    BOOL _fTestKeyDownPending, _fTestKeyUpPending;
 
    com_ptr<ITfContext> _pEditSessionContext;
 +  com_ptr<ITfContext> _miroContext;
 +  friend class CInsertTextEditSession;
++  friend class CMiroEraseCheck;
 +  unsigned _miroTicket = 0;
 +  bool _miroWriting = false;
 +  std::wstring _miroTail;
-+  bool MiroCheckCaret(ITfContext* context, TfEditCookie ec);
++  DWORD _miroLast = 0, _miroRemoved = 0;
++  ULONGLONG _miroCommitTime = 0;
++  com_ptr<ITfRange> _miroErase;
++  bool MiroBeginErase(ITfContext* context);
++  bool MiroCheckCaret(ITfContext* context, TfEditCookie ec,
++                      ITfRange* change = nullptr, bool capture = false);
 +  HWND _miroFocus = nullptr;
 +  HANDLE _miroBuild = nullptr;
 +  com_ptr<ITfMouseTracker> _miroTracker;
@@ -2515,6 +2637,8 @@ diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
 +    ++_miroTicket;
 +    _miroWriting = false;
 +    _miroTail.clear();
++    _miroLast = _miroRemoved = 0;
++    _miroErase = nullptr;
 +    MiroUnadvise();
 +    _miroRevision = 0;
 +    _miroPreedit.clear();
@@ -3123,34 +3247,81 @@ diff --git a/WeaselTSF/Globals.h b/WeaselTSF/Globals.h
 diff --git a/WeaselTSF/TextEditSink.cpp b/WeaselTSF/TextEditSink.cpp
 --- a/WeaselTSF/TextEditSink.cpp
 +++ b/WeaselTSF/TextEditSink.cpp
-@@ -17,10 +17,37 @@
+@@ -1,5 +1,6 @@
+ #include "stdafx.h"
+ #include "WeaselTSF.h"
++#include "EditSession.h"
+
+ static BOOL IsRangeCovered(TfEditCookie ec,
+                            ITfRange* pRangeTest,
+@@ -17,41 +18,143 @@
    return TRUE;
  }
 
++class CMiroEraseCheck : public CEditSession {
++ public:
++  CMiroEraseCheck(WeaselTSF* service, ITfContext* context)
++      : CEditSession(service, context), ticket(service->_miroTicket) {}
++  STDMETHODIMP DoEditSession(TfEditCookie ec) {
++    return ticket == _pTextService->_miroTicket &&
++           _pTextService->MiroCheckCaret(_pContext, ec, nullptr, true) ? S_OK : S_FALSE;
++  }
++ private:
++  unsigned ticket;
++};
++
++bool WeaselTSF::MiroBeginErase(ITfContext* context) {
++  if (!_miroLast || _miroErase || _miroWriting || _IsComposing() ||
++      _miroTail.empty() || context != _miroContext ||
++      GetTickCount64() - _miroCommitTime > 5000) return false;
++  com_ptr<CMiroEraseCheck> check;
++  const unsigned ticket = _miroTicket;
++  check.Attach(new CMiroEraseCheck(this, context));
++  HRESULT result = E_FAIL;
++  return context->RequestEditSession(_tfClientId, check, TF_ES_SYNC | TF_ES_READ,
++                                    &result) == S_OK && result == S_OK &&
++         ticket == _miroTicket && _miroErase;
++}
++
 +// Compare only what this service just committed. Do not retain or transmit
 +// any text read from the host. Unknown fields never reach GetText().
-+bool WeaselTSF::MiroCheckCaret(ITfContext* context, TfEditCookie ec) {
++bool WeaselTSF::MiroCheckCaret(ITfContext* context, TfEditCookie ec,
++                                ITfRange* change, bool capture) {
 +  if (!_miroFocus || _miroFocus != GetFocus() || context != _miroContext ||
 +      !MiroTextScope(context, ec, _miroFocus)) return false;
-+  if (_miroTail.empty()) return true;
++  if (_miroTail.empty() && !change) return !capture;
 +  TF_SELECTION sel{};
 +  ULONG count = 0;
-+  if (context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &count) != S_OK ||
-+      count != 1 || !sel.range) return false;
++  HRESULT status = context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &count);
 +  com_ptr<ITfRange> selection, left;
 +  selection.Attach(sel.range);
++  if (status != S_OK || count != 1 || !selection || sel.style.fInterimChar) return false;
 +  BOOL empty = FALSE;
 +  LONG shifted = 0;
 +  const auto length = static_cast<LONG>(_miroTail.size());
 +  WCHAR text[12]{};
-+  if (length > 12 || selection->IsEmpty(ec, &empty) != S_OK || !empty ||
-+      selection->Clone(&left) != S_OK || !left ||
++  if (length > 12 || selection->IsEmpty(ec, &empty) != S_OK || !empty) return false;
++  if (change) {
++    if (!_miroErase || _miroErase->IsEmpty(ec, &empty) != S_OK || !empty ||
++        change->IsEmpty(ec, &empty) != S_OK || !empty ||
++        !IsRangeCovered(ec, selection, _miroErase) || !IsRangeCovered(ec, selection, change))
++      return false;
++    if (!length) return true;
++  }
++  if (selection->Clone(&left) != S_OK || !left ||
 +      left->ShiftStart(ec, -length, &shifted, nullptr) != S_OK ||
 +      shifted != -length) return false;
 +  ULONG copied = 0;
 +  bool same = left->GetText(ec, 0, text, length, &copied) == S_OK &&
 +              copied == static_cast<ULONG>(length) && _miroTail.compare(0, copied, text, copied) == 0;
 +  SecureZeroMemory(text, sizeof(text));
++  if (same && capture) {
++    // Track exactly the one Han character that Backspace should remove.
++    com_ptr<ITfRange> unit;
++    if (selection->Clone(&unit) != S_OK || !unit ||
++        unit->ShiftStart(ec, -1, &shifted, nullptr) != S_OK || shifted != -1) return false;
++    _miroErase = unit;
++  }
 +  return same;
 +}
 +
@@ -3158,12 +3329,17 @@ diff --git a/WeaselTSF/TextEditSink.cpp b/WeaselTSF/TextEditSink.cpp
                                    TfEditCookie ecReadOnly,
                                    ITfEditRecord* pEditRecord) {
 -  BOOL fSelectionChanged;
+-  IEnumTfRanges* pEnumTextChanges;
+-  ITfRange* pRange;
 +  BOOL fSelectionChanged = FALSE;
-   IEnumTfRanges* pEnumTextChanges;
-   ITfRange* pRange;
++  IEnumTfRanges* pEnumTextChanges = nullptr;
++  com_ptr<ITfRange> change;
 
-@@ -29,29 +56,41 @@
-       fSelectionChanged) {
+   /* did the selection change? */
+-  if (pEditRecord->GetSelectionStatus(&fSelectionChanged) == S_OK &&
+-      fSelectionChanged) {
++  const bool selectionKnown = pEditRecord->GetSelectionStatus(&fSelectionChanged) == S_OK;
++  if (selectionKnown && fSelectionChanged) {
      if (_IsComposing()) {
        /* if the caret moves out of composition range, stop the composition */
 -      TF_SELECTION tfSelection;
@@ -3185,25 +3361,55 @@ diff --git a/WeaselTSF/TextEditSink.cpp b/WeaselTSF/TextEditSink.cpp
              _EndComposition(pContext, true);
 -          pRangeComposition->Release();
 -        }
--      }
 +          }
 +        } else _ResetMiroContext();
 +        tfSelection.range->Release();
 +      } else _ResetMiroContext();
-     }
-   }
-
-   /* text modification? */
-+  bool modified = false;
-   if (pEditRecord->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT, NULL, 0,
-                                              &pEnumTextChanges) == S_OK) {
-     if (pEnumTextChanges->Next(1, &pRange, NULL) == S_OK) {
++    }
++  }
++
++  /* text modification? */
++  bool modified = false, single = false;
++  if (pEditRecord->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT, NULL, 0,
++                                             &pEnumTextChanges) == S_OK && pEnumTextChanges) {
++    if (pEnumTextChanges->Next(1, &change, NULL) == S_OK && change) {
 +      modified = true;
-       pRange->Release();
++      if (_miroErase) {
++        com_ptr<ITfRange> other;
++        single = pEnumTextChanges->Next(1, &other, nullptr) == S_FALSE;
+       }
      }
+-  }
+-
+-  /* text modification? */
+-  if (pEditRecord->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT, NULL, 0,
+-                                             &pEnumTextChanges) == S_OK) {
+-    if (pEnumTextChanges->Next(1, &pRange, NULL) == S_OK) {
+-      pRange->Release();
+-    }
      pEnumTextChanges->Release();
 +  }
++  if (_miroErase && (modified || fSelectionChanged || !selectionKnown)) {
++    if (!single || !selectionKnown || !fSelectionChanged || _miroWriting || _IsComposing() ||
++        _miroTail.empty() || GetTickCount64() - _miroCommitTime > 5000) {
++      _ResetMiroContext();
++      return S_OK;
++    }
++    _miroTail.pop_back();
++    if (!MiroCheckCaret(pContext, ecReadOnly, change)) {
++      _ResetMiroContext();
++      return S_OK;
++    }
++    _miroErase = nullptr;
++    if (++_miroRemoved == _miroLast) {
++      m_client.ConfirmErase(_miroLast);
++      _miroLast = _miroRemoved = 0;
++    }
++    return S_OK;
++  }
 +  if ((modified || fSelectionChanged) && _miroContext == pContext && !_miroWriting) {
++    // A new caret may have exactly the same text on its left.
++    if (fSelectionChanged && !modified) _miroLast = _miroRemoved = 0;
 +    // During an inline composition the caret is inside the preedit. Only
 +    // check field eligibility here; never compare the preedit to the tail.
 +    const bool valid = _IsComposing()
@@ -3213,3 +3419,14 @@ diff --git a/WeaselTSF/TextEditSink.cpp b/WeaselTSF/TextEditSink.cpp
    }
    return S_OK;
  }
+diff --git a/WeaselIPCServer/WeaselServerImpl.h b/WeaselIPCServer/WeaselServerImpl.h
+--- a/WeaselIPCServer/WeaselServerImpl.h
++++ b/WeaselIPCServer/WeaselServerImpl.h
+@@ -59,6 +59,7 @@
+   DWORD OnShutdownServer(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+   DWORD OnFocusIn(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+   DWORD OnFocusOut(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
++  DWORD OnConfirmErase(WEASEL_IPC_COMMAND uMsg, DWORD length, DWORD session);
+   DWORD OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
+                               DWORD wParam,
+                               DWORD lParam);

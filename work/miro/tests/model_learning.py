@@ -50,6 +50,16 @@ def worker(phase):
             if phase=='final':
                 e.enter('beijing')
                 assert '背景:user_phrase' in prop(b'test_types')
+                e.api.RimeSetOption(e.session,b'miro_neural',1)
+                items=e.enter('beijing','明天出差去')
+                assert items[:2]==['背景','北京'] and prop(b'miro_pool')=='beijing|背景|北京',(
+                    items,prop(b'test_types'),prop(b'miro_pool'))
+                set_value(b'miro_best','beijing|背景|北京|北京')
+                set_value(b'miro_refresh','1')
+                assert e.keypress(0xffcd)[1][:2]==['北京','背景']
+                e.keypress(' ')
+                assert e.commit()=='北京'
+                assert e.enter('beijing')[0]=='背景'
                 return
         e.api.RimeSetOption(e.session,b'miro_neural',1)
         for turn in range(1 if phase=='once' else 3):

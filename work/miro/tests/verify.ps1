@@ -101,6 +101,11 @@ if(!$NoBenchmark){
         if($stats.samples -ne 451 -or $stats.committed -le 0){throw "Incomplete retyping replay"}
         Set-Content -LiteralPath "$dest/retype.json" -Value $report -Encoding utf8
         Write-Output $report
+        $repeat = Run-Py @("$PSScriptRoot/retype.py",'--repeat')
+        $pair = $repeat | ConvertFrom-Json
+        if($pair.initial.samples -ne 451 -or $pair.again.samples -ne 451 -or $pair.recalled -le 0){throw 'Incomplete repeated spelling replay'}
+        Set-Content -LiteralPath "$dest/retype-repeat.json" -Value $repeat -Encoding utf8
+        Write-Output $repeat
     }
 }
 Invoke-Check 'long' { Run-Py @("$PSScriptRoot/engine.py",'--long') }
@@ -115,6 +120,12 @@ Invoke-Check 'spelling commit' { Run-Py @($suite,'--isolated','--repair-commit')
 Invoke-Check 'limited spelling search' { Run-Py @($suite,'--isolated','--skip-search','--repair-commit') }
 Invoke-Check 'unmarked terms' { Run-Py @($suite,'--isolated','--unmarked') }
 Invoke-Check 'model memory' { Run-Py @("$PSScriptRoot/model_learning.py") }
+Invoke-Check 'correction votes' { Run-Py @("$PSScriptRoot/correction_votes.py") }
+Invoke-Check 'spelling memory' {
+    Run-Py @($suite,'--isolated','--relearn')
+    Run-Py @($suite,'--isolated','--relearn','--learning-off')
+}
+Invoke-Check 'personal priority' { Run-Py @($suite,'--isolated','--priority') }
 Invoke-Check 'reranking policy' { Run-Py @($suite,'--isolated','--rank-policy') }
 Invoke-Check 'field history' { Run-Py @("$PSScriptRoot/context_history.py") }
 Invoke-Check 'words' {

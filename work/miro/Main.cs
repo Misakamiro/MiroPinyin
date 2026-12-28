@@ -298,6 +298,9 @@ static class Program {
                     var smartPatch=Manager.ReadPatch(Path.Combine(test.Root,"rime_ice.custom.yaml"));
                     if(smartPatch["miro/neural"]?.GetValue<bool>()!=true)throw new Exception("Missing smart model request");
                     if(smartPatch["engine/filters/+"]!.AsArray().Count(x=>x?.ToString()=="lua_filter@*miro_rank")!=1)throw new Exception("duplicate ranker");
+                    if(smartPatch["engine/translators/@before 1"]?.ToString()!="lua_translator@*miro"||
+                       smartPatch["engine/translators/+"]!.AsArray().Any(x=>x?.ToString()=="lua_translator@*miro")||
+                       !smartPatch.Any(x=>x.Value?.ToString()=="lua_translator@*miro_gc"))throw new Exception("personal translator order");
                     opt.Smart=false;test.Apply(opt).GetAwaiter().GetResult();
                     var light=File.ReadAllText(Path.Combine(test.Root,"rime_ice.custom.yaml"));
                     if(light.Contains("miro_rank")||light.Contains("miro_next"))throw new Exception("light mode");

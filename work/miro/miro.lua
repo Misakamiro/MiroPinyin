@@ -50,7 +50,7 @@ function M.func(input,seg,env)
   end
   if #input==1 and os.time()~=env.last_refresh then refresh(env) end
   local function emit(text,rank)
-    local cand=Candidate("miro",seg.start,seg._end,text,"")
+    local cand=Candidate(rank==10 and "miro_favorite" or "miro",seg.start,seg._end,text,"")
     cand.quality=rank
     yield(cand)
   end

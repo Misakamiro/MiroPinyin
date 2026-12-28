@@ -18,11 +18,19 @@ foreach($probe in 'notifications','native-stream'){
 }
 python -B -X utf8 "$PSScriptRoot/native_stream.py" "$folder/notifications.exe" "$Destination/notifications.json" --mode notifications
 if($LASTEXITCODE){throw 'Status notification regression'}
+foreach($selection in 'number','click'){
+    python -B -X utf8 "$PSScriptRoot/native_stream.py" "$env:MIRO_OUT.exe" "$Destination/native-choices-$selection.json" --mode choices --selection $selection
+    if($LASTEXITCODE){throw "Candidate commit failed for $selection"}
+}
 $modes=if($NoBenchmark){'smoke'}else{'smoke','space','phrases','extra'}
 foreach($mode in $modes){
     $policies=if($mode -eq 'smoke'){'off','missing','default'}else{'off','default'}
     foreach($policy in $policies){
         python -B -X utf8 "$PSScriptRoot/native_stream.py" "$env:MIRO_OUT.exe" "$Destination/native-$mode-$policy.json" --mode $mode --model $policy
         if($LASTEXITCODE){throw "Native session failed for $mode $policy"}
+    }
+    if($mode -in 'phrases','extra'){
+        python -B -X utf8 "$PSScriptRoot/native_stream.py" "$env:MIRO_OUT.exe" "$Destination/native-$mode-number.json" --mode $mode --selection number
+        if($LASTEXITCODE){throw "Numeric selection failed for $mode"}
     }
 }

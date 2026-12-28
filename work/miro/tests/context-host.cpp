@@ -6,11 +6,13 @@
 #include <memory>
 #include <algorithm>
 using TfEditCookie = DWORD;
-constexpr int TF_DEFAULT_SELECTION=0,TF_ES_ASYNCDONTCARE=0,TF_ES_READWRITE=6;
+constexpr int TF_DEFAULT_SELECTION=0,TF_ES_ASYNCDONTCARE=0,TF_ES_READWRITE=6,TF_ES_SYNC=1,TF_ES_READ=2;
 constexpr int TF_ANCHOR_START=0,TF_ANCHOR_END=1,TF_AE_NONE=0,TF_GTP_INCL_TEXT=1;
 constexpr HRESULT TF_S_ASYNC=0x00040300;
 constexpr auto kMiroBusy=L"Local\\Miro.TestFixture.Pending";
 static HWND focus=(HWND)1;
+static ULONGLONG now=10000;
+#define GetTickCount64() now
 #define GetFocus() focus
 struct Ref {
   ULONG refs=1;
@@ -31,7 +33,7 @@ template<class T> struct com_ptr {
 };
 struct ITfRange : Ref {
   std::wstring text;
-  bool failWrite=false, failRead=false, selected=false;
+  bool failWrite=false, failRead=false, selected=false, moved=false;
   LONG shift=0; ULONG read=0;
   HRESULT SetText(DWORD,int,const wchar_t* s,LONG n){
     if(failWrite)return E_FAIL;
@@ -47,7 +49,7 @@ struct ITfRange : Ref {
     read=n;if(failRead)return E_FAIL;
     *done=(std::min)(ULONG(-shift),n);text.copy(out,*done,text.size()-*done);return S_OK;
   }
-  HRESULT CompareStart(DWORD,ITfRange*,int,LONG* n){*n=0;return S_OK;}
+  HRESULT CompareStart(DWORD,ITfRange*,int,LONG* n){*n=moved?1:0;return S_OK;}
   HRESULT CompareEnd(DWORD,ITfRange*,int,LONG* n){*n=0;return S_OK;}
 };
 struct TF_SELECTION{ITfRange* range;struct{int ase;BOOL fInterimChar;}style;};
@@ -57,15 +59,19 @@ struct ITfComposition : Ref {
 };
 struct IEnumTfRanges:Ref {
   ITfRange* range;
-  HRESULT Next(int,ITfRange** val,ULONG*){*val=range;range->AddRef();return S_OK;}
+  int count=0;
+  HRESULT Next(int,ITfRange** val,ULONG*){
+    if(count--<=0)return S_FALSE;
+    *val=range;range->AddRef();return S_OK;
+  }
 };
 struct ITfEditRecord {
-  BOOL changed=true, text=false;
+  BOOL changed=true, text=false, multiple=false;
   IEnumTfRanges changes;
   HRESULT GetSelectionStatus(BOOL* value){*value=changed;return S_OK;}
   HRESULT GetTextAndPropertyUpdates(int,void*,int,IEnumTfRanges** out){
     if(!text)return E_FAIL;
-    *out=&changes;changes.AddRef();return S_OK;
+    changes.count=multiple?2:1;*out=&changes;changes.AddRef();return S_OK;
   }
 };
 struct ITfContext;
@@ -82,7 +88,7 @@ struct CEditSession {
 };
 struct ITfContext : Ref {
   ITfRange range;
-  bool allowed=true, refused=false, delayed=false, failSelect=false, noSelection=false;
+  bool allowed=true, refused=false, delayed=false, failSelect=false, noSelection=false, interim=false;
   HRESULT editResult=S_OK;
   HRESULT RequestEditSession(int,WeaselTSF*,int,HRESULT* result){
     *result=editResult;
@@ -98,7 +104,7 @@ struct ITfContext : Ref {
   void complete(){callback->DoEditSession(1);callback->Release();callback=nullptr;}
   HRESULT GetSelection(DWORD,int,int,TF_SELECTION* sel,ULONG* n){
     if(noSelection)return E_FAIL;
-    sel->range=&range;range.AddRef();*n=1;return S_OK;
+    sel->range=&range;sel->style.fInterimChar=interim;range.AddRef();*n=1;return S_OK;
   }
   HRESULT SetSelection(DWORD,int,TF_SELECTION*){return failSelect?E_FAIL:S_OK;}
 };
@@ -113,7 +119,11 @@ struct WeaselTSF:Ref {
   BOOL _InsertText(com_ptr<ITfContext>,const std::wstring&);
   STDMETHODIMP OnEndEdit(ITfContext*,TfEditCookie,ITfEditRecord*);
   void MiroUnadvise(){}
-  struct{int clears=0;void FocusOut(){++clears;}}m_client;
+  struct{
+    int clears=0,erased=0;
+    void FocusOut(){++clears;}
+    void ConfirmErase(DWORD size){erased+=size;}
+  }m_client;
 #include "context-state.inc"
 };
 static bool MiroTextScope(ITfContext* c,TfEditCookie,HWND h){return c&&h&&c->allowed;}
@@ -123,6 +133,62 @@ static void expect(bool ok,const char* name){
   if(!ok){printf("FAIL %s\n",name);++failures;}
 }
 int main(){
+  for(int mode=0;mode<=15;++mode){
+    ITfContext host;
+    ITfComposition composition;
+    composition.range=&host.range;
+    WeaselTSF ts;
+    ts._pComposition=&composition;
+    ts._miroFocus=focus;
+    ts._miroContext=&host;
+    expect(ts._InsertText(&host,L"背景"),"initial commit");
+    ts._pComposition=nullptr;
+    ts._miroTail=host.range.text=L"调整背景";
+    ITfEditRecord ev;
+    ev.text=true;
+    ev.changes.range=&host.range;
+    if(mode==15){
+      // A different caret can have the same short text on its left.
+      ev.text=false;
+      ts.OnEndEdit(&host,1,&ev);
+      expect(!ts.MiroBeginErase(&host),"moved caret with identical suffix");
+      continue;
+    }
+    if(mode==1)host.range.selected=true;
+    if(mode==2)host.allowed=false;
+    if(mode==3)host.refused=true;
+    if(mode==4)host.delayed=true;
+    if(mode==5)now+=6000;
+    host.range.read=0;
+    if(mode>=1&&mode<=5){
+      expect(!ts.MiroBeginErase(&host),"deny unsafe preflight");
+      ts._ResetMiroContext();
+      if(mode==4)host.complete();
+      expect(!ts._miroErase&&!ts.m_client.erased&&!host.range.read,"private, stale or selected");
+      continue;
+    }
+    expect(ts.MiroBeginErase(&host),"first backspace");
+    host.range.text.pop_back();
+    if(mode==6)ev.text=false;
+    if(mode==7)ev.multiple=true;
+    if(mode==8)host.range.text=L"另一处";
+    if(mode==9)host.range.moved=true;
+    if(mode==10)host.range.selected=true;
+    if(mode==11)host.allowed=false;
+    if(mode==12)host.range.failRead=true;
+    if(mode==13)now+=6000;
+    if(mode==14)host.interim=true;
+    ts.OnEndEdit(&host,1,&ev);
+    expect(!ts.m_client.erased&&!ts._miroErase,"no partial confirmation");
+    if(mode==0){
+      expect(ts.MiroBeginErase(&host),"second backspace");
+      host.range.text.pop_back();
+      ts.OnEndEdit(&host,1,&ev);
+      expect(ts.m_client.erased==2&&ts._miroTail==L"调整","whole deletion");
+      expect(!ts.MiroBeginErase(&host),"no second confirmation");
+    }else expect(ts.m_client.clears==1,"invalid deletion resets context");
+    expect(host.range.refs==1,"deletion ranges released");
+  }
   for(int mode=0;mode<17;++mode){
     ITfContext host;
     ITfComposition composition;
@@ -178,6 +244,6 @@ int main(){
     host.range.text=L"其他文字";ts.OnEndEdit(&host,1,&ev);
     expect(ts.m_client.clears==1,"caret moved or replaced");
   }
-  if(!failures)puts("PASS same caret, changed text, denied scope, read failures, async and refused edits, selection release");
+  if(!failures)puts("PASS same caret, changed text, denied scope, read failures, async and refused edits, selection release, verified deletion");
   return failures!=0;
 }

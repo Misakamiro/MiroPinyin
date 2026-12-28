@@ -1,8 +1,18 @@
 local M={}
 local records,epoch,dirty={},nil,0
+local confirmed={}
 local path=rime_api.get_user_data_dir().."/miro_choices.stats"
+local function index(row)
+  local code,word=row[1],row[2]
+  if row[3]-row[4]>=3 then
+    confirmed[code]=confirmed[code] or {}
+    confirmed[code][word]=row
+  elseif confirmed[code] then
+    confirmed[code][word]=nil
+  end
+end
 local function load()
-  records={}
+  records,confirmed={},{}
   local file=io.open(path,"r")
   if not file then epoch="" return end
   epoch=file:read("*l") or ""
@@ -11,6 +21,7 @@ local function load()
     if code and #code<=20 and #text<=15 then records[code..":"..text]={code,text,tonumber(yes),tonumber(no),tonumber(stamp)} end
   end
   file:close()
+  for _,entry in pairs(records) do index(entry) end
 end
 local function allowed(ctx)
   return ctx:get_option("miro_local_context") and not ctx:get_option("ascii_mode") and not ctx:get_option("traditionalization")
@@ -30,12 +41,14 @@ local function remember(code,text,accepted)
     row[3],row[4]=math.floor(row[3]/2^halves),math.floor(row[4]/2^halves)
   end
   if row[3]+row[4]>=32 then row[3],row[4]=math.floor(row[3]/2),math.floor(row[4]/2) end
-  local index=accepted and 3 or 4
-  row[index]=row[index]+1
+  local column=accepted and 3 or 4
+  row[column]=row[column]+1
   row[5]=now
   records[key]=row
+  index(row)
   dirty=dirty+1
   if dirty>=3 then M.flush() end
+  return true
 end
 M.remember=remember
 function M.flush()
@@ -57,7 +70,10 @@ function M.flush()
   file:write(epoch,"\n")
   for idx,entry in ipairs(sorted) do
     if idx<=512 and now-entry[5]<15552000 then file:write(table.concat(entry,"\t"),"\n")
-    else records[entry[1]..":"..entry[2]]=nil end
+    else
+      records[entry[1]..":"..entry[2]]=nil
+      if confirmed[entry[1]] then confirmed[entry[1]][entry[2]]=nil end
+    end
   end
   if not file:close() then return end
   if os.getenv("MIRO_NATIVE_STATS")=="1" then dirty=0 return end
@@ -81,23 +97,30 @@ function M.init(env)
     local chosen=ctx:get_commit_text()
     local seg=not ctx.composition:empty() and ctx.composition:back()
     if not seg or seg.start~=0 or seg.selected_index==0 then return end
+    local cand=ctx:get_selected_candidate()
+    if cand and cand.type=='miro_retry' then return end
+    local counted
     if option and ctx.input==option.code and (chosen==option.text or chosen==option.original) then
-      remember(option.code,option.text,chosen==option.text)
+      local accepted=chosen==option.text
+      counted=remember(option.code,option.text,accepted) and accepted
     elseif #ctx.input<=20 then
-      remember(ctx.input,chosen,true)
+      counted=remember(ctx.input,chosen,true)
     end
+    -- Only the most recent manual choice can be neutralised by a verified
+    -- immediate replacement. Never undo a rejection or an older preference.
+    ctx:set_property('miro_counted',counted and '1' or '')
   end)
 end
-function M.preference(env,code,top)
-  if not env.learn or not allowed(env.engine.context) or #code>20 then return end
-  local best,votes=nil,2
-  for i,candidate in ipairs(top) do
-    if candidate.start==0 and candidate._end==#code and candidate.type~="completion" then
-      local entry=records[code..":"..candidate.text]
-      if entry and os.time()-entry[5]<15552000 then
-        local net=(entry[3]-entry[4])/2^math.floor(math.max(0,os.time()-entry[5])/5184000)
-        if net>votes then best,votes=candidate.text,net end
-      end
+function M.preference(env,code)
+  local group=confirmed[code]
+  if not group or not env.learn or not allowed(env.engine.context) then return end
+  local best,votes,now=nil,2,os.time()
+  for word,entry in pairs(group) do
+    local age=now-entry[5]
+    if age>=0 and age<15552000 then
+      local net=(entry[3]-entry[4])/2^math.floor(age/5184000)
+      if net>=3 and net>votes then best,votes=word,net
+      elseif net==votes then best=nil end
     end
   end
   return best

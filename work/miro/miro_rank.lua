@@ -175,18 +175,24 @@ local function continuation(env,raw,prior,first,seen,ctx)
   return best
 end
 
-local function rank(top,raw,env,head,tail,prior,recent,explicit)
+local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   local ctx=env.engine.context
   local started=os.clock()
   local seen={}
   for _,cand in ipairs(top) do if cand._end==#raw then seen[cand.text]=cand end end
   local first=top[1]
-  if not first or first.start~=0 or first.type=='miro' or first.type=='custom_phrase' then return end
+  if not first or first.start~=0 or first.type=='miro' or first.type=='custom_phrase' then return true end
   local source=first:get_genuine().type
-  if source=='custom_phrase' or source=='miro' then return end
-  -- A Rime learned phrase is a preference, not a manual pin. Change it only
-  -- for explicit contextual evidence, never for a speculative spelling fix.
-  local learned=source=='user_phrase'
+  if source=='custom_phrase' or source=='miro' then return true end
+  if repaired and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
+    -- The same text may only translate a prefix. Consume the whole spelling
+    -- without teaching Rime an implicit selection of the misspelling.
+    table.insert(top,1,Candidate('miro_practice',0,#raw,recent,''))
+    return true
+  end
+  -- Keep soft preferences ahead of spelling guesses. An explicit choice,
+  -- a context rule or a confident exact homophone can still outrank them.
+  local learned=source=='user_phrase' or source=='miro_favorite'
   local opening=not learned and prior=='' and env.openers[raw]
   local topic,linked,habit,compound
   if prior~='' and #raw<=16 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
@@ -209,7 +215,23 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit)
     end
   end
   local wanted=opening or (not learned and env.acronyms[raw]) or habit or topic or compound or linked
-  if learned and (not wanted or wanted==first.text) then return end
+  local preferred=not wanted and not env.acronyms[raw] and source~='miro_favorite' and memory.preference(env,raw)
+  if preferred and ctx:get_property('miro_edit')=='' then
+    local existing=seen[preferred]
+    if existing and existing.start==0 and existing.type~='completion' then
+      for i,cand in ipairs(top) do
+        if cand==existing then table.insert(top,1,table.remove(top,i)) break end
+      end
+      return false
+    end
+    local spelling=lattice.learnedReading(raw,preferred)
+    if spelling then
+      local literal=spelling~=raw and first._end==#raw and lattice.contains(env,raw,first.text)
+      table.insert(top,literal and 2 or 1,Candidate('miro_habit',0,#raw,preferred,''))
+      return false
+    end
+  end
+  if learned and (not wanted or wanted==first.text) then return wanted end
   if #raw<4 and not wanted then return end
   local repair
   local mixed=env.abbrev[raw:sub(1,2)]
@@ -315,8 +337,6 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit)
   end
   if raw=='huiyuan' and env.words['灰原'] and top[1].text~='灰原' then promote('灰原',2) end
   if not wanted and not repair and first==top[1] and not env.offered then
-    local preferred=memory.preference(env,raw,top)
-    if preferred then promote(preferred,1) return true end
     if (source=='phrase' or source=='sentence') and ctx:get_property('miro_edit')=='' then
       local frequent=lattice.dominant(env,raw,first,seen)
       if frequent then promote(frequent,1) end
@@ -325,6 +345,41 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit)
     end
   end
   return wanted or repair or env.offered or top[1]~=first
+end
+
+local function comparable(raw,cand,width)
+  if #cand.text~=width or cand.start~=0 or cand._end~=#raw then return false end
+  local kind=cand:get_genuine().type
+  return kind=='phrase' or kind=='user_phrase' or kind=='miro_favorite' or kind=='miro_habit'
+end
+
+-- A replacement is a tentative preference. Keep it out of Rime's user
+-- dictionary until Miro has seen enough independent confirmations.
+local function tentative(cand,raw)
+  if cand.start~=0 or cand._end~=#raw or #cand.text>12 then return cand end
+  local kind=cand:get_genuine().type
+  if kind~='phrase' and kind~='user_phrase' and kind~='sentence' and
+     kind~='miro_context' and kind~='miro_habit' and kind~='miro_practice' then return cand end
+  local result=Candidate('miro_retry',0,#raw,cand.text,cand.comment)
+  result.preedit=cand.preedit
+  return result
+end
+
+-- A personal entry and its dictionary twin share one slot, including
+-- short syllables at the beginning of a sentence that bypass ranking.
+local function distinct(input)
+  local nextCandidate,state=input:iter()
+  local personal
+  return function()
+    local cand=nextCandidate(state)
+    while cand and personal and personal[cand.text] do cand=nextCandidate(state) end
+    local kind=cand and cand.type
+    if kind=='miro' or kind=='miro_favorite' then
+      personal=personal or {}
+      personal[cand.text]=true
+    end
+    return cand
+  end
 end
 
 function M.func(input,env)
@@ -356,13 +411,14 @@ function M.func(input,env)
     return
   end
   local prior=offset==0 and ctx:get_option('miro_local_context') and ctx:get_property('miro_previous') or ''
-  if (#raw<4 and not env.acronyms[raw] and not env.openers[raw] and (#raw<2 or prior=='')) or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
-    for cand in input:iter() do yield(cand) end
+  local retry=offset==0 and raw~='' and ctx:get_property('miro_retry')==raw
+  if (not retry and #raw<4 and not env.acronyms[raw] and not env.openers[raw] and (#raw<2 or prior=='')) or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
+    for cand in distinct(input) do yield(cand) end
     return
   end
   local state=env.graph and env.graph[#raw]
   if state and state.open and not state.valid and not state.broken and #raw>16 and not raw:match('[aeiouvng]$') then
-    for cand in input:iter() do yield(cand) end
+    for cand in distinct(input) do yield(cand) end
     return
   end
   local head=env.prefix[raw:sub(1,2)]
@@ -370,47 +426,58 @@ function M.func(input,env)
   head=head and head:match('|'..raw:sub(1,4)..'=([^|]+)')
   tail=tail and tail:match('|'..raw:sub(-4)..'=([^|]+)')
   if prior~='' then prior=prior:gsub('^.*[,.!?;\r\n]',''):gsub('^.*。',''):gsub('^.*！',''):gsub('^.*？',''):gsub('^.*；',''):gsub('^.*，',''):gsub('^.*、','') end
-  if not env.acronyms[raw] and not head and not tail and not topics[raw] and raw~="nihao" and prior=="" and not assist.possible(env,raw) and (#raw>10 or not env.abbrev[raw:sub(1,2)]) and (not env.offsets or (#raw>12 and not raw:match("[aeiouvng]$"))) then
-    for cand in input:iter() do yield(cand) end
+  if not retry and not env.acronyms[raw] and not head and not tail and not topics[raw] and raw~="nihao" and prior=="" and not assist.possible(env,raw) and (#raw>10 or not env.abbrev[raw:sub(1,2)]) and (not env.offsets or (#raw>12 and not raw:match("[aeiouvng]$"))) then
+    for cand in distinct(input) do yield(cand) end
     return
   end
   local top,emitted={},{}
   local limit=topics[raw] and 9 or 5
-  local recent,explicit
+  local recent,explicit,repaired
   if prior~='' and #raw<=16 then
     local history=ctx:get_property('miro_recent')
     if history:sub(1,#prior+1)==prior..'|' then
-      local count,word=history:match('|'..raw..':(%d):([^|]+)|',#prior+1)
+      local count,word=history:match('|'..raw..':([012r]):([^|]+)|',#prior+1)
       if word then
-        recent,explicit=word,count~='0'
+        recent,explicit,repaired=word,count~='0',count=='r'
         limit=math.max(limit,math.min(9,env.engine.schema.page_size or 7))
       end
     end
   end
   local function flush()
-    local protected=offset==0 and rank(top,raw,env,head,tail,prior,recent,explicit)
-    -- Compare only two complete homophones. Keep manual choices, context
-    -- rules, partial readings and spelling corrections out of the model.
-    if not protected and #top>=2 and #prior>=6 and #raw<=16 and not topics[raw] and
+    local protected=offset==0 and rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
+    -- Compare two complete homophones, or up to three for a single Han
+    -- character. A bad third item must not invalidate a usable pair.
+    if not protected and #top>=2 and #prior>=6 and #raw<=16 and
        ctx:get_option("miro_neural") and ctx:get_property("miro_edit")=="" then
-      local a,b=top[1],top[2]
+      local a,b,c=top[1],top[2],top[3]
       local width=#a.text
-      if width<=9 and width==#b.text and a.text~=b.text and
-         a.start==0 and b.start==0 and a._end==#raw and b._end==#raw and
-         a:get_genuine().type=='phrase' and b:get_genuine().type=='phrase' and
+      if width<=9 and a.text~=b.text and comparable(raw,a,width) and comparable(raw,b,width) and
          lattice.contains(env,raw,a.text) and lattice.contains(env,raw,b.text) then
         local request=raw.."|"..a.text.."|"..b.text
+        local third=width==3 and c and c.text~=a.text and c.text~=b.text and
+                    comparable(raw,c,width) and lattice.contains(env,raw,c.text)
+        if third then request=request.."|"..c.text end
         ctx:set_property("miro_pool",request)
-        if ctx:get_property("miro_best")==request.."|"..b.text then
+        local result=ctx:get_property("miro_best")
+        local index
+        if result~="" then
+          if result==request.."|"..b.text then index=2
+          elseif third and result==request.."|"..c.text then index=3 end
+        end
+        if index then
           -- A model-selected first choice must not immediately become a
           -- persistent Rime user phrase. Keep the actual text and preedit.
-          local suggested=Candidate('miro_context',0,#raw,b.text,b.comment)
-          suggested.preedit=b.preedit
-          top[1],top[2]=suggested,a
+          local chosen=table.remove(top,index)
+          local suggested=Candidate('miro_context',0,#raw,chosen.text,chosen.comment)
+          suggested.preedit=chosen.preedit
+          table.insert(top,1,suggested)
         end
       end
     end
     if ctx:get_property('miro_edit')=='' then
+      if #prior>=6 and state and state.open and not state.valid and not state.broken then
+        lattice.contextTail(env,raw,prior,ctx:get_property('miro_preceding'),top)
+      end
       local extra,alternate,strong=lattice.rescue(env,raw,top)
       if extra then
         local original=top[1]
@@ -443,15 +510,15 @@ function M.func(input,env)
       end
     end
     for _,cand in ipairs(top) do
-      if not emitted[cand.text] then emitted[cand.text]=true yield(cand) end
+      if not emitted[cand.text] then emitted[cand.text]=true yield(retry and tentative(cand,raw) or cand) end
     end
     top=nil
   end
-  for cand in input:iter() do
+  for cand in distinct(input) do
     if top then
       top[#top+1]=cand
       if #top==limit then flush() end
-    elseif not emitted[cand.text] then yield(cand) end
+    elseif not emitted[cand.text] then yield(retry and tentative(cand,raw) or cand) end
   end
   if top then flush() end
 end

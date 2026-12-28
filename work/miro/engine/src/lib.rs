@@ -215,6 +215,14 @@ pub fn winner(scores: &[f32], width: usize) -> usize {
     let margin = if width == 1 { 3.0 } else { 1.5 };
     let mut best = 0;
     for i in 1..scores.len() {
+        // Jumping two positions needs stronger evidence than a pairwise
+        // swap, including a clear lead over the runner-up.
+        if width == 1
+            && i == 2
+            && (scores[i] <= scores[0] + 4.5 || scores[i] <= scores[1] + 3.0)
+        {
+            continue;
+        }
         if scores[i] > scores[0] + margin && scores[i] > scores[best] + 0.08 {
             best = i;
         }
@@ -231,6 +239,13 @@ mod tests {
         assert_eq!(winner(&[-4.0, -2.1], 2), 1);
         assert_eq!(winner(&[-4.0, -1.1], 1), 0);
         assert_eq!(winner(&[-4.0, -0.9], 1), 1);
+    }
+    #[test]
+    fn third_character_must_clearly_beat_both_alternatives() {
+        assert_eq!(winner(&[-7.0, -6.0, -1.0], 1), 2);
+        assert_eq!(winner(&[-7.0, -3.2, -2.0], 1), 1);
+        assert_eq!(winner(&[-7.0, -4.1, -2.4], 1), 0);
+        assert_eq!(winner(&[-7.0, -8.0, -2.5], 1), 0);
     }
     #[test]
     fn prior_stops_at_clause_and_needs_two_han_characters() {
@@ -320,7 +335,16 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
             return 0;
         };
         let Some(m) = slot.as_mut() else { return 0 };
-        match m.score(prior, &pool) {
+        // An unknown character's token penalty is not contextual evidence
+        // against a learned name. Keep a known pair if only the third is unknown.
+        let known = pool
+            .iter()
+            .take_while(|word| word.chars().all(|ch| m.vocab.contains_key(&ch)))
+            .count();
+        if known < 2 {
+            return 0;
+        }
+        match m.score(prior, &pool[..known]) {
             Ok(scores) if start.elapsed().as_micros() <= 1500 => winner(&scores, pool[0].chars().count()),
             _ => {
                 SKIP.store(12, Ordering::Relaxed);
