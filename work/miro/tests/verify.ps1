@@ -53,6 +53,10 @@ function Invoke-Check($label,[scriptblock]$action){
     catch{ $script:failures+=$label; Write-Output "FAIL $label : $_" }
 }
 Invoke-Check 'TSF clients' { & "$PSScriptRoot/clients.ps1" -Runtime $env:IME_BIN }
+Invoke-Check 'candidate window' {
+    $panel=[IO.Directory]::CreateTempSubdirectory('Miro-Test-panel-')
+    & "$PSScriptRoot/candidate-window.ps1" -Destination (Join-Path $panel.FullName 'check') -Isolated
+}
 Invoke-Check 'edit sessions' { & "$PSScriptRoot/context-host.ps1" -Source "$root/dist/independent-018/src" }
 Invoke-Check 'native session' {
     # Use a non-ASCII data path even on machines with an English user name.

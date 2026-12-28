@@ -12,6 +12,7 @@
 CAppModule _Module;
 using namespace weasel;
 namespace fs=std::filesystem;
+static bool isolated=false;
 
 static void pump() {
   MSG msg;
@@ -27,6 +28,10 @@ static void pump() {
 
 static void capture(HWND panel,HWND backing,const fs::path& path,int dpi) {
   pump();
+  if(isolated){
+    if(!IsWindowVisible(panel)||GetForegroundWindow()==panel)exit(26);
+    return;
+  }
   RECT r{},back{};
   GetWindowRect(panel,&r);
   GetWindowRect(backing,&back);
@@ -48,6 +53,11 @@ static void capture(HWND panel,HWND backing,const fs::path& path,int dpi) {
   HBITMAP bitmap=CreateCompatibleBitmap(dc,width,height);
   auto saved=SelectObject(copy,bitmap);
   if(!BitBlt(copy,0,0,width,height,dc,r.left,r.top,SRCCOPY|CAPTUREBLT)) exit(7);
+  // The white backing must remain visible through all four shadow corners.
+  if(path.filename()==L"ni.png"){
+    for(int x:{1,width-2})for(int y:{1,height-2})
+      if(GetGValue(GetPixel(copy,x,y))<180)exit(33);
+  }
   // The main candidate row and the fallback row must both have visible ink.
   if(path.filename()==L"fallback.png" || path.filename()==L"inline.png"){
     int ink=0;
@@ -71,6 +81,13 @@ int wmain(int argc,wchar_t** argv){
   if (fs::exists(dir) || !fs::create_directories(dir/L"MiroPinyin/data") ||
       !SetEnvironmentVariableW(L"APPDATA",dir.c_str())) return 9;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  isolated=argc>3 && !wcscmp(argv[3],L"isolated");
+  const bool failPresent=argc>3 && !wcscmp(argv[argc-1],L"fallback");
+  if(isolated){
+    auto name=L"Miro-Test-Panel-"+std::to_wstring(GetCurrentProcessId());
+    HDESK desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+    if(!desktop || !SetThreadDesktop(desktop))return 27;
+  }
   CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
   _Module.Init(nullptr,GetModuleHandle(nullptr));
   Gdiplus::GdiplusStartupInput startup;
@@ -122,8 +139,10 @@ int wmain(int argc,wchar_t** argv){
 
   if(!hwnd)return 4;
   SetWindowPos(hwnd,HWND_TOPMOST,170,200,0,0,SWP_NOACTIVATE|SWP_NOSIZE);
-  const int dpi=argc>2?_wtoi(argv[2]):GetDpiForWindow(hwnd);
+  const int dpi=argc>2 && _wtoi(argv[2])>0?_wtoi(argv[2]):GetDpiForWindow(hwnd);
   capture(hwnd,parent,dir/L"inline.png",dpi);
+  auto layered=[&](){return !!(GetWindowLongPtr(hwnd,GWL_EXSTYLE)&WS_EX_LAYERED);};
+  if((isolated || failPresent) && !layered())return 28;
   auto client=[&](){RECT r{};GetClientRect(hwnd,&r);return r;};
   auto dp=[&](int n){return MulDiv(n,dpi,96);};
   auto px=[&](int n){return n*dpi/96;};
@@ -147,8 +166,11 @@ int wmain(int argc,wchar_t** argv){
   ni.preedit.attributes[0].range.end=2;
   const wchar_t* words[]={L"你",L"尼",L"拟",L"妮",L"泥",L"倪",L"逆"};
   for(int i=0;i<7;++i)ni.cinfo.candies[i].str=words[i];
+  if(failPresent && !SetPropW(hwnd,L"MiroTestRejectFrame",HANDLE(1)))return 29;
   ui.Update(ni,status);
+  if(failPresent)RemovePropW(hwnd,L"MiroTestRejectFrame");
   capture(hwnd,parent,dir/L"ni.png",dpi);
+  if((isolated || failPresent) && layered()==failPresent)return 30;
   const auto normal=client();
   if(normal.bottom!=single.bottom || (dpi==96 && normal.right-2*shadow!=578))return 12;
   click(toolbar()+dp(14),y);
@@ -193,6 +215,18 @@ int wmain(int argc,wchar_t** argv){
   style.hilited_candidate_text_color=style.label_text_color=style.hilited_label_text_color=0xffffffff;
   style.hilited_mark_color=0xffffcd60;
   ui.Update(ni,status);capture(hwnd,parent,dir/L"dark.png",dpi);
+  if(isolated){
+    for(int i=0;i<48;++i){
+      ni.miroRevision++;
+      ui.Update(i%3==0?ctx:ni,status);
+      const auto size=client();
+      if(size.right!=(i%3==0?single.right:normal.right) ||
+         size.bottom!=single.bottom || layered()==failPresent)return 31;
+    }
+    ui.Refresh();
+    pump();
+    if(!IsWindowVisible(hwnd) || GetForegroundWindow()==hwnd)return 32;
+  }
   ui.Hide();ui.Destroy(true);
   puts("PASS single row, selection, paging, favourite toggle, expand/collapse, preedit hit and dark theme");
   DestroyWindow(parent);

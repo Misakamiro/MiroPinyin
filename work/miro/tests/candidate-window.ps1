@@ -1,8 +1,8 @@
-# Run on an interactive Windows desktop after build-window.ps1.
+# Run after build-window.ps1. Use -Isolated for an unselected desktop without screenshots.
 # Example: ./work/miro/tests/candidate-window.ps1 -Destination dist/panel-test -IncludeScaled
 # The native run uses the desktop DPI. Additional runs simulate layout DPI only.
 # Only the standalone UI library is loaded. No TIP registration or installed IME is needed.
-param([Parameter(Mandatory)][string]$Destination, [switch]$IncludeScaled)
+param([Parameter(Mandatory)][string]$Destination, [switch]$IncludeScaled, [switch]$Isolated)
 $ErrorActionPreference='Stop'
 $src=(Resolve-Path "$PSScriptRoot/../../../dist/independent-018/src").Path
 $work=(Resolve-Path "$PSScriptRoot/../../full").Path
@@ -22,10 +22,21 @@ Push-Location $dest
 try{
     $variants=@(0)
     if($IncludeScaled){$variants+=120,144,192}
+    if($Isolated -or $IncludeScaled){$variants+='fallback'}
     foreach($dpi in $variants){
         $command=$build
         $label='native'
-        if($dpi){
+        if($dpi -eq 'fallback'){
+            # Reject just the marked resize in a test object, keeping the shipping library intact.
+            $label='fallback'
+            $from='const BOOL ok = UpdateLayeredWindow('
+            $code=Get-Content -LiteralPath "$src/WeaselUI/d2d.cpp" -Raw -Encoding utf8
+            if(!$code.Contains($from)){throw 'Missing layered presentation'}
+            $replacement='const BOOL ok = !GetPropW(m_hWnd, L"MiroTestRejectFrame") && UpdateLayeredWindow('
+            Set-Content -LiteralPath 'test-fallback.cpp' -Value $code.Replace($from,$replacement) -Encoding utf8
+            $command=$build.Replace('/link /LTCG','test-fallback.cpp /link /LTCG')
+            $dpi=0
+        }elseif($dpi){
             # Override the DPI source only in a test object. The production library stays unchanged.
             $label="simulated-$dpi"
             $from='const UINT dpi = GetDpiForWindowCompat(m_hWnd);'
@@ -36,7 +47,9 @@ try{
         }
         & $env:ComSpec /d /c $command
         if($LASTEXITCODE){throw "Candidate-window build failed: $label"}
-        $arguments=if($dpi){@($label,"$dpi")}else{@($label)}
+        $arguments=@($label,"$dpi")
+        if($Isolated){$arguments+='isolated'}
+        if($label -eq 'fallback'){$arguments+='fallback'}
         $p=Start-Process -FilePath "$dest/panel.exe" -ArgumentList $arguments -WorkingDirectory $dest -WindowStyle Hidden -RedirectStandardOutput "$dest/$label.log" -PassThru
         if(!$p.WaitForExit(15000)){$p.Kill();throw "Candidate window timed out: $label"}
         Write-Output $label
