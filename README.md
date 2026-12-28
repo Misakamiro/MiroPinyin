@@ -1,25 +1,63 @@
 # Miro 拼音
 
-面向 Windows x64 的 Rime 拼音方案与设置工具。输入引擎是小狼毫；系统输入法列表中显示“小狼毫”。全拼、简拼、中英混输、候选排序和学习均在本机处理。
+Miro 拼音是一款基于 Rime 的 Windows x64 中文输入法，适合习惯**打一个词、确认一次，再接着写**的人。智能模式会参考刚刚确认的文字，调整下一段的候选顺序。拼音解析、候选排序和个人学习都在本机完成。
 
-## 1.5.0 正式版
+**[下载 v1.5.0 正式版 · Windows x64](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.5.0/MiroPinyin.exe)** · [安装指南](docs/guide.md) · [文件校验](docs/releases/v1.5.0.md) · [版本记录](CHANGELOG.md)
 
-[下载 Windows x64 版 MiroPinyin.exe](https://github.com/Misakamiro/MiroPinyin/releases/latest/download/MiroPinyin.exe) · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.5.0)
+## 选哪个版本
 
-新增[个人词库导入](docs/user-dictionaries.md)。在「词库管理」上方点击「导入词库」，预览后添加，最后应用设置。可用[示例 CSV](docs/miro-example.csv)试用。
+| | v1.5.0 正式版 | 1.6.0 独立开发预览 |
+|---|---|---|
+| 适用场景 | 日常使用 | 在可恢复的 Windows 环境试用新版 |
+| Windows 输入法名称 | 小狼毫 | Miro 拼音 |
+| 安装方式 | Miro 管理小狼毫和雾凇拼音 | 自带输入服务、候选窗口和 32／64 位输入组件 |
+| 软件更新 | 在「更新」页手动检查正式版 | 默认每日检查，空闲时下载，确认后安装 |
+| 获取方式 | [GitHub Releases](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.5.0) | [主分支构建](https://github.com/Misakamiro/MiroPinyin/actions/workflows/build.yml?query=branch%3Amain) · [构建说明](docs/build.md) |
 
-逐词确认时，候选排序会参考刚打出的词。例如先打出「从」「备份」，再输入 `huifu`，优先考虑「恢复」；「邮件」「请」「尽快」后则优先考虑「回复」。开启「记住纠错选择」后，同一输入框可以记住不同的短词搭配。见[使用指南](docs/guide.md)和[测试对照](docs/tests.md)。
+**主分支是 1.6.0 开发预览。** 当前正式下载仍为 v1.5.0。更新器只检查公开正式版，分支构建不会推送给正式版用户。
 
-智能模式从启用的本地词库生成拼音索引，支持近音、漏键、相邻键和换序建议。增强候选窗可点按尚未确认的拼音，局部选字或重新输入，再确认整句。「更新」页分别管理程序和词库。首次使用请先应用设置；替换系统候选窗组件还需要重启。
+## 分段输入示例
 
-水杉 8.2 MB 重排模型为可选实验功能，默认不启用。详见[智能输入](docs/smart-input.md)、[模型与许可](docs/model-notice.md)和[验证范围](docs/tests.md)。
+下面的 `｜` 表示按空格或数字确认一次。前文不同，同一段拼音就可能有不同的首选。
 
-统一发行文件为 `MiroPinyin.exe`。Rust/Tauri 设置窗口与 .NET 管理器通过本机管道交换设置。候选窗有固定预览和布局、字体、配色、交互四个标签，也可编辑三份 Rime 自定义 YAML。浏览器和单独运行的界面预览仅使用示例状态。正式版以 Releases 为准。
+| 已经确认的文字 | 接着输入 | 智能模式优先考虑 |
+|---|---|---|
+| 从｜备份 | `huifu` | 恢复 |
+| 邮件｜请｜尽快 | `huifu` | 回复 |
+| 正在｜打 | `zhed` | 这段 |
+| 你｜看 | `zhed` | 这都 |
 
-1. 已有小狼毫时直接管理；首次使用可保存内置官方安装程序，运行后点击重新检测。详见[使用说明](docs/guide.md)。
-2. 选择输入方案、词库和候选窗口，应用设置。首次启用智能模式需要下载约 366 MiB 的万象语言模型。
-3. 在 Windows 中切换到小狼毫，使用 F4 选择雾凇拼音。更换原生增强组件后重启电脑。
+独立预览版还会处理少打的末尾字母。例如输入 `pinyi` 时，可以在首页选「拼音」。接着打 `shuru`，会优先考虑「输入法」，同时保留「输入」。前文不够明确时，仍优先保留完整读音。实际顺序也会受到词库、个人选择和应用支持情况影响。
 
-[版本记录](CHANGELOG.md) · [构建与发布](docs/build.md) · [验证记录](docs/tests.md) · [本地界面预览入口](desktop/ui/index.html)
+## 开始使用正式版
 
-本项目使用 [小狼毫](https://github.com/rime/weasel/tree/0.17.4)、[雾凇拼音](https://github.com/iDvel/rime-ice)、[万象模型](https://github.com/amzxyz/RIME-LMDG) 和 Rose 拼音索引。小狼毫及其修改部分见 [GPL-3.0 许可](work/miro/resources/COPYING)。模型由用户在本机按需下载。
+1. 打开下载的 `MiroPinyin.exe`。设置中心依赖 WebView2。已有小狼毫时可直接管理，首次安装请点「安装小狼毫」，完成后回到 Miro 点「重新检测」。
+2. 在「输入习惯」中选择雾凇拼音和输入模式，点击「应用设置」。轻量模式支持全拼、简拼和个人词库。首次启用智能模式可能需要下载约 366 MiB 的万象语言模型。
+3. 按 **Win + 空格** 切换到「小狼毫」，按 **F4** 选择「雾凇拼音」。输入 `nihao` 试打。设置中心可以关闭。
+
+更换 v1.5.0 的增强候选窗组件时，请按提示重启。仅调整主题、字号、间距或词库时无需重启。旧测试包若提示未配置发布公钥，请手动打开正式版一次。
+
+## 独立开发预览有什么变化
+
+- **独立安装与迁移。** 基于小狼毫 0.18.0 和 librime 1.18.0，使用独立的 Windows 入口和数据目录。迁移会保留旧版原始数据，默认停用当前用户的小狼毫入口，支持恢复。试用前请阅读[迁移和恢复说明](docs/independent-preview.md)。
+- **错拼与省尾。** 处理漏键、重复键、邻键和换序。选中完整纠错词时消耗对应拼音。先选前半段时，后续纠错只处理尚未确认的部分。
+- **按语境排序。** 智能模式默认启用随包的水杉小模型，比较有明确前文的同音候选。手动置顶和明确改选优先。模型不可用或评分超时时沿用原有顺序。
+- **短期偏好。** 开启「记住纠错选择」后，在同一输入框里手动改选一次，再遇到相同前文和拼音时会优先参考这次选择。单次按空格接受模型推荐不会直接变成长期偏好。
+- **单行候选框。** 保留翻页、收藏和展开操作。开启状态通知时，主动切换中英文才短暂显示「中／英」。正常选词、删除和切换窗口不会额外弹出语言图标。
+
+预览版安装需要管理员权限。安装后按 **Win + 空格** 选择「Miro 拼音」。如果更新前打开的应用仍在使用旧组件，保存工作后重新打开对应应用即可。详见[独立版使用与验收](docs/independent-preview.md)。
+
+## 词库、设置与隐私
+
+- 在「词库管理」中导入 TXT、CSV、TSV、Excel、Rime 或常见搜狗 SCEL 词库。预览后可设置优先级和置顶词，最后点击「应用设置」。[导入指南](docs/user-dictionaries.md) · [示例 CSV](docs/miro-example.csv)
+- 在「候选窗口」中设置布局、字体、颜色和交互。需要直接调整 `weasel`、`default` 或 `rime_ice` 时，可使用「配置编辑器」编辑 YAML。
+- 在「学习记录」中搜索、忘记单条纠错偏好或清空记录。Rime 用户词频和个人短语单独管理。
+- 独立预览版只在可确认的普通输入框中临时核对光标前刚提交的文字。密码框、敏感字段和类型未知的输入框禁用这项核对。个人词库、学习记录、索引和本机备份请勿上传到公开仓库。
+
+## 开发与验证
+
+Windows 输入组件基于[小狼毫 0.18.0 补丁](work/miro/ci/weasel-0.18.0.patch)构建。设置中心使用 Rust 和 Tauri，通过本机管道连接 .NET 管理器。日常输入无需常驻设置窗口。
+
+[构建与测试](docs/build.md) · [回归用例和性能测量](docs/tests.md) · [智能输入机制](docs/smart-input.md) · [模型和许可](docs/model-notice.md)
+
+项目使用 [Rime](https://github.com/rime/librime)、[小狼毫](https://github.com/rime/weasel)、[雾凇拼音](https://github.com/iDvel/rime-ice)、[万象](https://github.com/amzxyz/RIME-LMDG)、[水杉](https://github.com/metasequoiaime/chinese-ime-lm) 和 Rose 拼音索引。小狼毫及其修改部分遵循 [GPL-3.0](work/miro/resources/COPYING)。

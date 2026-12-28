@@ -38,7 +38,7 @@ public sealed partial class Manager {
         }
         string status="未启用";
         if(SmartNow&&Regex.IsMatch(File.ReadAllText(Schema),@"(?m)^\s+remember:\s+true\s*$"))
-            status=!Enhanced?"等待增强组件":File.Exists(RebootFile)?"等待重启":"学习已开启";
+            status=!Enhanced?"等待增强组件":"学习已开启";
         return new(Revision(data),status,list.Values.OrderByDescending(x=>x.updated).Take(512).ToArray(),skipped,list.Count+skipped>0);
     }
     // The native host takes the same exclusive handle only while publishing

@@ -5,7 +5,7 @@ local function insert(map,key,value)
 end
 
 function M.init(env)
-  env.seeds,env.hybrid={},{}
+  env.seeds,env.hybrid,env.cued={},{},{}
 end
 
 function M.add(env,text,code,key,weight)
@@ -13,6 +13,7 @@ function M.add(env,text,code,key,weight)
   local count=select(2,code:gsub(" ",""))+1
   if count~=utf8.len(text) or count<3 then return end
   local record=text..":"..key..":"..weight..";"
+  if hints[text] then env.cued[text]=key end
   if hints[text] or weight<=8000 then
     insert(env.seeds,key:sub(-3),record)
     insert(env.seeds,"^"..key:sub(1,3),record)
@@ -122,6 +123,18 @@ function M.repair(env,raw,first,prior)
   local preedit=first.preedit or ""
   local aligned=disambiguate(raw,preedit,prior,first)
   if aligned then return aligned end
+  -- A strong local cue can identify one mistyped word even when a swap
+  -- damaged its lookup suffix. Check it before the time-limited scan.
+  if prior~='' then
+    for word,key in pairs(env.cued) do
+      if word~=first.text and related(prior,word) then
+        local distance=cost(raw,key)
+        if distance and distance>0 and distance<=1.2 then
+          return {text=word,slot=1,lo=0,hi=#raw}
+        end
+      end
+    end
+  end
   local inspected=0
   local endpoints={}
   local offsets={[0]=0}

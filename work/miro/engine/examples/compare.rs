@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             onnx.as_mut().unwrap().score(prior, &texts)?
         };
         times.push(start.elapsed().as_micros());
-        let new = texts[winner(&scores)];
+        let new = texts[winner(&scores, size)];
         before += usize::from(first == row[3]);
         won += usize::from(first != row[3] && new == row[3]);
         lost += usize::from(first == row[3] && new != row[3]);

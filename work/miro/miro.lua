@@ -7,10 +7,13 @@ local shortcuts = {
 }
 local function refresh(env)
   env.last_refresh=os.time()
-  env.entries = {}
   local f=io.open(rime_api.get_user_data_dir().."/miro_words.tsv","r")
-  if not f then return end
-  for line in f:lines() do
+  local contents=f and f:read("*a") or ""
+  if f then f:close() end
+  if env.contents==contents then return end
+  env.contents=contents
+  env.entries={}
+  for line in contents:gmatch("[^\r\n]+") do
     local text,code,rank=line:match("^([^\t]+)\t([a-z]+)\t(%d+)")
     if code then
       local list=env.entries[code] or {}
@@ -18,7 +21,6 @@ local function refresh(env)
       env.entries[code]=list
     end
   end
-  f:close()
   for _,list in pairs(env.entries) do
     table.sort(list,function(a,b) return a[2]>b[2] end)
   end

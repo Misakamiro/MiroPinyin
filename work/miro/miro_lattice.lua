@@ -3,6 +3,8 @@ local buckets=26*26*26
 local keyStart=nil
 local sessions=setmetatable({},{__mode="k"})
 local syllables,prefixes,readings={},{},{}
+local results="掉完开好走回到过下上出进来去住光错清坏散断满空"
+local resultCodes={}
 local function loadSyllables()
   if next(syllables) then return end
   local file=io.open(rime_api.get_user_data_dir().."/cn_dicts/8105.dict.yaml","r")
@@ -11,6 +13,7 @@ local function loadSyllables()
     local char,code,n=row:match("^([^#\t]+)\t([a-z]+)\t(%d+)")
     if code and #code<=6 and (code:find("[aeiouv]") or code=="er") then
       syllables[code]=math.max(syllables[code] or 0,tonumber(n))
+      if results:find(char,1,true) then resultCodes[code]=true end
       local bin=char:sub(1,2)
       readings[bin]=(readings[bin] or "")..char..code.." "
       for i=1,#code-1 do prefixes[code:sub(1,i)]=true end
@@ -41,7 +44,14 @@ function M.init(env)
   if not f then return end
   if f:read(7)=="MLEX15\n" then
     local offsets=f:read(4*(2*buckets+1))
-    if offsets and #offsets==4*(2*buckets+1) then env.offsets=offsets end
+    if offsets and #offsets==4*(2*buckets+1) then
+      env.offsets=offsets
+      local start=string.unpack("<I4",offsets,#offsets-3)
+      if f:seek('set',start) and f:read(6)=="RLEX1\n" then
+        local extra=f:read(4*65537)
+        if extra and #extra==4*65537 then env.recovery=extra end
+      end
+    end
   end
   f:close()
   loadSyllables()
@@ -50,15 +60,18 @@ function M.init(env)
   sessions[env]=true
 end
 
-local function bucket(env,key,suffix)
+local function bucket(env,key,suffix,cap)
   local id=bin(key,suffix)
-  if env.cache[id] then return env.cache[id] end
+  local hit=env.cache[id]
+  if hit then return cap and hit:sub(1,cap+1) or hit end
   local start,stop=string.unpack("<I4I4",env.offsets,id*4+1)
   if start>=stop or stop-start>4194304 then return "" end
   local f=io.open(env.lex_path,"rb")
   if not f then return "" end
-  local block=f:seek("set",start) and f:read(stop-start) or ""
+  local size=stop-start
+  local block=f:seek("set",start) and f:read(cap and math.min(size,cap) or size) or ""
   f:close()
+  if cap and size>cap then return "\n"..block end
   if #block>4194303 then return "\n"..block end
   while env.bytes+#block>4194304 and env.oldest<=#env.recent do
     local drop=env.recent[env.oldest]
@@ -96,8 +109,15 @@ local function lookup(env,key,limit)
   return res
 end
 
+-- Exact readings cannot match an incomplete pinyin syllable. Keep the
+-- prefix, abbreviation and correction searches independent of this check.
+local function complete(env,raw)
+  local state=env.graph and env.graph[#raw]
+  return not state or state.valid
+end
+
 function M.contains(env,key,word)
-  if not env.offsets then return false end
+  if not env.offsets or (env.prefixRaw==key and not complete(env,key)) then return false end
   return bucket(env,key,false):find("\n"..key..":"..word..":",1,true)~=nil
 end
 
@@ -105,7 +125,7 @@ end
 -- for the exact readings already committed, longest suffix first.
 local connectors="和与或而但也就都又及"
 function M.follow(env,raw,prior,confirmed,seen,first)
-  if not env.offsets or confirmed=='' or #raw>12 then return end
+  if not env.offsets or confirmed=='' or #raw>12 or not complete(env,raw) then return end
   if #first.text==3 and first._end==#raw and connectors:find(first.text,1,true) then return end
   for code,left in confirmed:gmatch('([a-z]+):([^|]+)|') do
     if prior:sub(-#left)==left then
@@ -131,9 +151,57 @@ function M.follow(env,raw,prior,confirmed,seen,first)
   end
 end
 
+-- A confirmed compound can justify a missing ending even when the typed
+-- prefix is itself a word. Only consult the same bucket used by follow().
+function M.finish(env,raw,prior,confirmed,first)
+  if not env.offsets or #raw<4 or #raw>14 or first._end~=#raw then return end
+  for code,left in confirmed:gmatch('([a-z]+):([^|]+)|') do
+    if #left>=6 and prior:sub(-#left)==left and #code+#raw<=28 then
+      local block=bucket(env,code..raw,false)
+      local prefix="\n"..code..raw
+      local pos,best,score,runner,literal=1,nil,0,0,0
+      for i=1,10 do
+        local _,last=block:find(prefix,pos,true)
+        if not last then break end
+        pos=last+1
+        local extra,word,n,reading=block:match("^([a-z]*):([^:\n]+):(%d+):([a-z ]+)",pos)
+        if word and word:sub(1,#left)==left then
+          local right=word:sub(#left+1)
+          local weight=tonumber(n)
+          if extra=='' then
+            literal=math.max(literal,weight)
+          elseif weight>=1000 and #right>=6 and #right<=12 then
+            local ending=reading:match('[a-z]+$')
+            local partial=#extra<=2 and #extra<#ending
+            local extension=extra==ending and env.terms[right]==raw..extra and #first.text>=6 and #right==#first.text+3
+                and right:sub(1,#first.text)==first.text
+            if (partial or extension) and M.contains(env,raw..extra,right) and best~=right then
+              if weight>score then best,runner,score=right,score,weight
+              else runner=math.max(runner,weight) end
+            end
+          end
+        end
+      end
+      if literal>0 or best then
+        if best and score>literal*1.25 and score>=runner*3 then return best end
+        return
+      end
+    end
+  end
+end
+
+local function competes(seen,first,bridge)
+  for word,candidate in pairs(seen) do
+    if #word==6 and word~=first.text and (not bridge or
+        candidate.type~='completion' and word:sub(1,3)~=first.text:sub(1,3)) then return true end
+  end
+  return false
+end
+
 -- Use the existing exact-reading index, not a second in-memory dictionary.
 function M.dominant(env,raw,first,seen)
-  if not env.offsets or #raw<4 or #raw>12 or #first.text~=6 or first._end~=#raw then return end
+  if not env.offsets or #raw<4 or #raw>12 or #first.text~=6 or first._end~=#raw or not complete(env,raw) then return end
+  if not competes(seen,first) then return end
   local exact=lookup(env,raw,6)
   local lead=exact[1]
   if not lead or lead[1]==first.text or #lead[1]~=6 or not seen[lead[1]] then return end
@@ -154,13 +222,14 @@ function M.dominant(env,raw,first,seen)
   if matched then return lead[1] end
 end
 local actions="插拔切关开拆删扔拿去取挪压放洗擦扯撕改抹吃打换砍划抛卖倒拉推移收清剪剥吹刷抓烧丢卸拧拷砸碰带弄写读拼修装补画拍贴穿脱锁盖封刮搬退冲捡挂扣转揪按充戳夹折点拖扫"
-local results="掉完开好走回到过下上出进来去住光错清坏散断满空"
 local function compose(env,syllables,prior)
   if #syllables~=2 then return end
-  local left,right=lookup(env,syllables[1],12),lookup(env,syllables[2],6)
+  local left
+  local right=lookup(env,syllables[2],6)
   local best,score=nil,0
   for _,b in ipairs(right) do
     if b[2]>2000 and #b[1]==3 and results:find(b[1],1,true) then
+      left=left or lookup(env,syllables[1],12)
       for _,a in ipairs(left) do
         local strength=a[2]*b[2]
         if #a[1]==3 and actions:find(a[1],1,true) and strength>score then
@@ -204,20 +273,40 @@ local function distance(a,b,lo,hi)
   end
 end
 
+-- A confirmed correction is the next segment's left context. Reconstruct
+-- only an unambiguous reading, never the text of an unconfirmed candidate.
+function M.confirmed(code,text)
+  local spelling,last='',nil
+  for _,cp in utf8.codes(text) do
+    local char=utf8.char(cp)
+    local block=readings[char:sub(1,2)]
+    if not block then return code end
+    local _,stop,sound=block:find(char..'([a-z]+) ')
+    if not sound or block:find(char,stop+1,true) then return code end
+    spelling,last=spelling..sound,sound
+  end
+  if spelling~=code and (distance(code,spelling) or
+      spelling:sub(1,#code)==code and #spelling-#code<=#last) then return spelling end
+  return code
+end
+
 -- Reuse the evidence for unchanged spans; never cache a context-dependent winner.
 local function variants(env,raw,limit,lo,hi)
+  -- A page fallback inspects only the highest-weight rows from each end.
+  -- Its fixed work cap must not depend on the OS timer or warm bucket cache.
+  local quick=not limit
   local cached=env.previous[raw]
-  if cached and cached.lo==lo and cached.hi==hi then return cached end
+  if not quick and cached and cached.lo==lo and cached.hi==hi then return cached end
   local seen,out={},{lo=lo,hi=hi}
   local scanned=0
   -- For one insertion, deletion, substitution or adjacent swap at least one
   -- outer half survives. Exclude the middle boundary so a swap cannot hit both.
   local half=math.floor((#raw-1)/2)
   for _,reverse in ipairs({false,true}) do
-    local block=bucket(env,raw,reverse)
+    local block=bucket(env,raw,reverse,quick and 8192)
     local stop=0
     local cursor,anchor=1,nil
-    if half>=4 then anchor=reverse and raw:sub(-half)..":" or "\n"..raw:sub(1,half) end
+    if half>=4 and not quick then anchor=reverse and raw:sub(-half)..":" or "\n"..raw:sub(1,half) end
     local function nextKey()
       if not anchor then return block:gmatch("\n([a-z]+):()") end
       return function()
@@ -255,16 +344,163 @@ local function variants(env,raw,limit,lo,hi)
       end
       scanned=scanned+1
       stop=stop+1
-      if stop>=256 or (#out>=12) or (scanned%16==0 and os.clock()>limit) then break end
+      if stop>=(quick and 128 or 256) or (#out>=12) or (limit and scanned%16==0 and os.clock()>limit) then break end
     end
-    if os.clock()>limit then break end
+    if limit and os.clock()>limit then break end
   end
-  if os.clock()<=limit then
+  if limit and os.clock()<=limit then
     if env.cache_count==nil or env.cache_count>=72 then env.previous={} env.cache_count=0 end
     env.previous[raw]=out
     env.cache_count=env.cache_count+1
   end
   return out
+end
+
+-- Probe just the left and right index for each of the three possible
+-- corrected lengths. A hash collision never bypasses the edit check.
+local function unmarked(env,raw)
+  if not env.recovery or #raw<5 then return end
+  local file=io.open(env.lex_path,'rb')
+  if not file then return end
+  local best,alternate,spelling,score,tied=nil,nil,nil,math.huge,false
+  for size=math.max(5,#raw-1),math.min(36,#raw+1) do
+    local width=math.min(6,math.floor((size-1)/2))
+    for side=0,1 do
+      local id=size*2+side
+      for j=1,width do
+        id=(id*31+raw:byte(side==0 and j or #raw-j+1)-97)%65536
+      end
+      local start,stop=string.unpack("<I4I4",env.recovery,id*4+1)
+      if stop>start and stop-start<=65536 and file:seek('set',start) then
+        local block=file:read(stop-start) or ''
+        for key,word in block:gmatch('([a-z]+):([^\n]+)\n') do
+          if #key==size then
+            local cost=distance(raw,key)
+            if cost and cost<score then
+              best,alternate,spelling,score,tied=word,nil,key,cost,false
+            elseif cost==score then
+              if spelling~=key then tied=true
+              elseif word~=best and not alternate then alternate=word end
+            end
+          end
+        end
+      end
+    end
+  end
+  file:close()
+  if not tied then return best,alternate end
+end
+
+-- The rows in each bucket are ordered by frequency. A spare page slot
+-- can complete the last syllable without guessing an entire next word.
+local function finishSyllable(env,raw,seen)
+  local cap=not seen and (#raw>=9 and 65536 or 8192)
+  local block=bucket(env,raw,false,cap)
+  local pos=1
+  for i=1,10 do
+    local _,last=block:find("\n"..raw,pos,true)
+    if not last then return end
+    pos=last+1
+    local suffix,word,n,code=block:match("^([a-z]+):([^:\n]+):(%d+):([a-z ]+)\n",pos)
+    if word and #word>=6 then
+      if seen then
+        if #suffix==1 and not seen[word] and tonumber(n)>=350 then return word end
+      elseif #word<=12 and #suffix<=2 and tonumber(n)>=500 and #suffix<#(code:match('[a-z]+$') or '') then
+        return word,suffix
+      end
+    end
+  end
+end
+
+-- On legal readings a rare spelling fix needs two matching characters.
+-- Only a dictionary compound with an intact prefix can outrank a sentence.
+function M.rescue(env,raw,top)
+  local state=env.graph and env.graph[#raw]
+  if not env.offsets or #raw<4 or #raw>36 or not state then return end
+  local first=top[1]
+  if state.valid or state.open then
+    if not first or first.start~=0 or first._end~=#raw then return end
+    local kind=first:get_genuine().type
+    if kind~='sentence' and kind~='phrase' then return end
+    local word,strong
+    if state.valid and #raw>=9 and kind=='sentence' then
+      local hit,other=unmarked(env,raw)
+      if hit and not other and (hit:sub(1,6)==first.text:sub(1,6) or hit:sub(-6)==first.text:sub(-6)) then
+        word=hit
+      end
+    end
+    if not word and state.open and #raw<=18 and raw:match('[aeiouvng]$') then
+      local suffix
+      word,suffix=finishSyllable(env,raw)
+      strong=word and kind=='sentence' and #word>=9 and #word==#first.text and
+        suffix=='g' and raw:sub(-1)=='n' and word:sub(1,-4)==first.text:sub(1,-4)
+    end
+    if not word or word==first.text then return end
+    for _,cand in ipairs(top) do
+      if cand.text==word and (not strong or cand._end<#raw) then return end
+    end
+    return word,nil,strong
+  end
+  if not state.broken then return end
+  if first and (first.type=='miro' or first.type=='custom_phrase' or
+      first:get_genuine().type=='user_phrase' or first.text:find('[a-zA-Z]')) then return end
+  local full=first and first._end-first.start==#raw
+  if full and first:get_genuine().type=='phrase' and
+      (first.preedit or ''):match(' [a-z] [a-z]$') then return end
+  -- When a bad key fragments a word, give the intact final syllable the
+  -- same weight as one matching character in the longer search below.
+  local sentence=full and first:get_genuine().type=='sentence'
+  local ending=sentence and (first.preedit or ''):match(' ([a-z][a-z]+)$')
+  local best,value,runner,frequency,second
+  local function consider(word,weight,cost)
+    if #word<6 or #word>12 or weight<500 then return end
+    local score=math.log(1+weight)*0.56-cost
+    if ending and #first.text>#word and word:sub(-3)==first.text:sub(-3) then
+      local char=word:sub(-3)
+      local sounds=readings[char:sub(1,2)]
+      if sounds and sounds:find(char..ending..' ',1,true) then score=score+1.25 end
+    end
+    if not value or score>value then
+      if best~=word then runner,second=value,best end
+      best,value,frequency=word,score,weight
+    elseif word~=best and (not runner or score>runner) then runner,second=score,word end
+  end
+  if #raw<=12 then
+    for _,v in ipairs(variants(env,raw)) do
+      consider(v.word,v.weight,v.cost)
+    end
+  end
+  -- In a short spelling one swap can damage both three-letter keys.
+  if #raw<=6 then
+    for i=math.max(1,#raw-3),3 do
+      local a,b=raw:sub(i,i),raw:sub(i+1,i+1)
+      if a~=b then
+        local key=raw:sub(1,i-1)..b..a..raw:sub(i+2)
+        local text,n=bucket(env,key,false,8192):match("\n"..key..":([^:\n]+):(%d+):")
+        if text then consider(text,tonumber(n),1) end
+      end
+    end
+  end
+  -- A doubled key has one direct lookup even when a low-frequency term
+  -- did not fit in the capped scan (e.g. a three-character place name).
+  if not best and #raw<=16 then
+    local pos=raw:find('([a-z])%1')
+    if pos then
+      local key=raw:sub(1,pos)..raw:sub(pos+2)
+      for _,v in ipairs(lookup(env,key,3)) do consider(v[1],v[2],0.8) end
+    end
+  end
+  local alternate
+  if not best then best,alternate=unmarked(env,raw)
+  elseif sentence and #raw>=5 and runner and value-runner<0.7 then alternate=second end
+  if not best then return end
+  -- Only displace a partial translation or a sentence inflated by a bad
+  -- key. A complete Rime phrase can be an intentional abbreviation.
+  local weak=first and (not full or
+    first:get_genuine().type=='sentence' and #first.text>#best)
+  local strong=frequency and #raw>=5 and frequency>=50000 and (not runner or value-runner>=0.7)
+    or not frequency and #raw>=9 and not alternate
+  return best,alternate,weak and strong
 end
 
 -- Each node ends at an original keystroke, not a character of the replacement.
@@ -424,15 +660,7 @@ function M.tail(env,raw,first,seen,started)
   if not env.offsets or #raw<4 or #raw>20 or os.clock()-started>0.0012 then return end
   local state=env.graph and env.graph[#raw]
   if not state or state.broken or not state.open or first:get_genuine().type=="phrase" then return end
-  local block=bucket(env,raw,false)
-  local pos=1
-  for i=1,10 do
-    local _,last=block:find("\n"..raw,pos,true)
-    if not last then return end
-    local word,weight=block:match("^[a-z]:([^:\n]+):(%d+):",last+1)
-    if word and not seen[word] and #word>=6 and tonumber(weight)>=350 then return word end
-    pos=last+1
-  end
+  return finishSyllable(env,raw,seen)
 end
 
 local function translate(env,code)
@@ -449,6 +677,34 @@ local function translate(env,code)
   for cand in query:iter() do
     if cand.start==0 and cand._end==#code and cand.type~="completion" then return cand.text end
     break
+  end
+end
+-- Ask the existing Rime translator about one ambiguous two-character word.
+-- The preceding text must survive the joint reading exactly. Only reorder
+-- complete alternatives already on the page, never rewrite committed text.
+function M.bridge(env,raw,prior,confirmed,seen,first)
+  if env.unsupported or not env.offsets or #raw<4 or #raw>12 or first._end~=#raw or #first.text~=6 or confirmed=='' then return end
+  if not complete(env,raw) then return end
+  local spelling,left=confirmed:match('^([a-z]+):([^|]+)|')
+  if not left or #left<6 or prior:sub(-#left)~=left or #spelling+#raw>28 then return end
+  if not competes(seen,first,true) then return end
+  local exact=lookup(env,raw,6)
+  local current,other=nil,0
+  for _,hit in ipairs(exact) do
+    local word,weight=hit[1],hit[2]
+    if word==first.text then current=current or weight
+    elseif #word==6 and seen[word] and seen[word].type~='completion' and word:sub(1,3)~=first.text:sub(1,3) then
+      other=math.max(other,weight)
+    end
+  end
+  if not current or other*4<current or (keyStart and os.clock()-keyStart>0.002) then return end
+  local ok,full=pcall(translate,env,spelling..raw)
+  if not ok then env.unsupported=true return end
+  if not full or full:sub(1,#left)~=left then return end
+  local word=full:sub(#left+1)
+  if not seen[word] or seen[word].type=='completion' or #word~=6 or word:sub(1,3)==first.text:sub(1,3) then return end
+  for _,hit in ipairs(exact) do
+    if hit[1]==word and hit[2]*4>=current then return word end
   end
 end
 function M.sentence(env,raw,first)
@@ -514,11 +770,11 @@ function M.pair(env,raw,first,prior)
   if not env.offsets or first._end~=#raw or #raw>12 or #first.text~=6 then return end
   local kind=first:get_genuine().type
   if kind~="phrase" and kind~="sentence" then return end
-  local syllables=aligned(raw,first)
-  if not syllables or #syllables~=2 then return end
+  local parts=aligned(raw,first)
+  if not parts or #parts~=2 or not syllables[parts[1]] or not resultCodes[parts[2]] then return end
   local exact=lookup(env,raw,2)
   if exact[1] and exact[1][2]>=150 then return end
-  local word,strong=compose(env,syllables,prior)
+  local word,strong=compose(env,parts,prior)
   if word and word~=first.text then return {text=word,slot=strong and 1 or 2,lo=0,hi=#raw} end
 end
 local function span(text,a,b)
@@ -551,6 +807,13 @@ function M.search(env,raw,first,prior,started)
   local choices,used={},{}
   local left,right=bounds(env,raw)
   local guarded
+  -- A single bad key can expand a common two-character word into a
+  -- sentence of initials. Keep valid spellings and unfinished tails intact.
+  local function shortRepair(word,weight)
+    return state and state.broken and not state.valid and #raw>=6 and #raw<=12 and
+      #word==6 and weight>=3000 and (not full or #first.text>#word) and
+      (not full or kind=="sentence") and not (first.preedit or ""):match(" [a-z]$")
+  end
   local function examine(key,a,b,lo,hi)
     if #key<5 or os.clock()>deadline then return end
     local existing=a and span(first.text,a,b) or first.text
@@ -563,7 +826,7 @@ function M.search(env,raw,first,prior,started)
         for _,c in utf8.codes(v.word) do if existing:find(utf8.char(c),1,true) then hits=hits+1 end end
         local size=utf8.len(v.word)
         local same=not a or b-a+1==size
-        local certain=hits>=2 and same and v.cost<=1 and #key>=8 and v.weight>=500
+        local certain=not a and shortRepair(v.word,v.weight) or hits>=2 and same and v.cost<=1 and #key>=8 and v.weight>=500
         if from and to<#raw and #key>=6 and v.weight>=2500 then
           if guarded==nil then guarded=protected(first,raw) end
           if not guarded and (not full or hits>0 or v.cost<=1) then certain=true end
@@ -592,7 +855,7 @@ function M.search(env,raw,first,prior,started)
           if word and #word>=6 and word~=first.text and not used[word..":0"] and tonumber(n)>120 then
             used[word..":0"]=true
             choices[#choices+1]={text=word,word=word,lo=0,hi=#raw,score=math.log(tonumber(n)+1)*0.56,
-              strong=a==b and not full and tonumber(n)>3000}
+              strong=shortRepair(word,tonumber(n)) or a==b and not full and tonumber(n)>3000}
           end
         end
       end

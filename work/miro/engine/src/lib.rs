@@ -211,14 +211,47 @@ impl Model {
     }
 }
 
-pub fn winner(scores: &[f32]) -> usize {
+pub fn winner(scores: &[f32], width: usize) -> usize {
+    let margin = if width == 1 { 3.0 } else { 1.5 };
     let mut best = 0;
     for i in 1..scores.len() {
-        if scores[i] > scores[0] + 0.85 && scores[i] > scores[best] + 0.08 {
+        if scores[i] > scores[0] + margin && scores[i] > scores[best] + 0.08 {
             best = i;
         }
     }
     best
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn close_scores_keep_the_current_choice() {
+        assert_eq!(winner(&[-4.0, -2.75], 2), 0);
+        assert_eq!(winner(&[-4.0, -2.5], 2), 0);
+        assert_eq!(winner(&[-4.0, -2.1], 2), 1);
+        assert_eq!(winner(&[-4.0, -1.1], 1), 0);
+        assert_eq!(winner(&[-4.0, -0.9], 1), 1);
+    }
+    #[test]
+    fn prior_stops_at_clause_and_needs_two_han_characters() {
+        assert_eq!(local_prior("配置，收到邮件"), Some("收到邮件"));
+        assert_eq!(local_prior("上一段。你"), None);
+        assert_eq!(local_prior("10.0.0.1"), None);
+        assert_eq!(local_prior("电脑里的API"), None);
+        assert_eq!(local_prior("输入法的上下文只需最近十二个字").unwrap().chars().count(), 12);
+    }
+}
+fn local_prior(text: &str) -> Option<&str> {
+    let mut suffix = None;
+    for (n, (pos, ch)) in text.char_indices().rev().take(12).enumerate() {
+        if !('\u{3400}'..='\u{9fff}').contains(&ch) {
+            break;
+        }
+        if n > 0 {
+            suffix = Some(&text[pos..]);
+        }
+    }
+    suffix
 }
 static SHARED: Mutex<Option<Model>> = Mutex::new(None);
 static SKIP: AtomicUsize = AtomicUsize::new(0);
@@ -235,7 +268,11 @@ pub extern "C" fn miro_load() -> bool {
         let Ok(mut slot) = SHARED.lock() else {
             return false;
         };
-        *slot = Model::load(&dir.join("onnxruntime.dll"), &dir, "v2").ok();
+        *slot = Model::load(&dir.join("onnxruntime.dll"), &dir, "v2").ok().and_then(|mut model| {
+            model.score("测试", &["输入", "书写"]).ok()?;
+            model.clear();
+            Some(model)
+        });
         slot.is_some()
     })
     .unwrap_or(false)
@@ -248,6 +285,13 @@ pub extern "C" fn miro_clear() {
             m.clear()
         }
     }
+}
+#[no_mangle]
+pub extern "C" fn miro_unload() {
+    if let Ok(mut slot) = SHARED.lock() {
+        *slot = None;
+    }
+    SKIP.store(0, Ordering::Relaxed);
 }
 /// # Safety
 /// Both pointers must refer to valid NUL-terminated buffers for this call.
@@ -264,6 +308,7 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
         ) else {
             return 0;
         };
+        let Some(prior) = local_prior(prior) else { return 0 };
         if SKIP.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
             return 0;
         }
@@ -276,7 +321,7 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
         };
         let Some(m) = slot.as_mut() else { return 0 };
         match m.score(prior, &pool) {
-            Ok(scores) if start.elapsed().as_micros() <= 1500 => winner(&scores),
+            Ok(scores) if start.elapsed().as_micros() <= 1500 => winner(&scores, pool[0].chars().count()),
             _ => {
                 SKIP.store(12, Ordering::Relaxed);
                 0

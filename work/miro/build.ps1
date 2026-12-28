@@ -14,21 +14,18 @@ if($env:MIRO_UPDATE_PUBLIC_KEY){
         if($checkKey.KeySize -ne 256){throw 'Invalid release key'}
     }finally{$checkKey.Dispose()}
 }
-$installer="$root/dist/weasel-0.17.4.0-installer.exe"
-[void][IO.Directory]::CreateDirectory("$root/dist")
-if(!(Test-Path -LiteralPath $installer)){
-    Invoke-WebRequest 'https://github.com/rime/weasel/releases/download/0.17.4/weasel-0.17.4.0-installer.exe' -OutFile $installer
+if(!$RebuildWindow -and !(Test-Path "$root/dist/independent-018/src/output/WeaselServer.exe")){
+    throw 'Prepare the standalone runtime and build with -RebuildWindow first'
 }
-if((Get-FileHash $installer).Hash -ne 'CF509534A8F5F8AF9C98ED7CBB8F135439F145A8CBE7E50EDE42BB5B5AB45C29'){throw 'Invalid Weasel installer'}
-$originalRustFlags=$env:CARGO_ENCODED_RUSTFLAGS
 $buildFlags=@("--remap-path-prefix=$env:USERPROFILE=/builder","--remap-path-prefix=$root=/miro","-Clink-arg=/PDBALTPATH:%_PDB%")
 if($originalRustFlags){$buildFlags=@($originalRustFlags)+$buildFlags}
 $env:CARGO_ENCODED_RUSTFLAGS=$buildFlags -join [char]31
-$env:MIRO_BUILT_WINDOW='0'
 try{
     cargo build --manifest-path "$root/desktop/Cargo.toml" --locked --release --bin miro-preview --quiet
     if($LASTEXITCODE){throw 'Rust UI build failed'}
     if($RebuildWindow){
+        python -X utf8 "$PSScriptRoot/ci/runtime.py"
+        if($LASTEXITCODE){throw "Runtime preparation failed"}
         cargo build --manifest-path "$PSScriptRoot/engine/Cargo.toml" --locked --release --lib
         if($LASTEXITCODE){throw 'Rust reranker build failed'}
         & "$PSScriptRoot/ci/model.ps1"
@@ -38,7 +35,6 @@ try{
 }
 if($RebuildWindow){
     & "$PSScriptRoot/build-window.ps1"
-    $env:MIRO_BUILT_WINDOW='1'
 }
 python -X utf8 "$PSScriptRoot/package.py"
 if($LASTEXITCODE){throw 'Resource generation failed'}
@@ -65,6 +61,8 @@ Write-Output "Isolated configuration and restore passed: $sum"
 $env:MIRO_IMPORT_LAB=(Get-Content "$sandbox/import-lab.txt" -Raw).Trim()
 Write-Output "Import test data: $env:MIRO_IMPORT_LAB"
 if($env:MIRO_TEST_MODEL){
-    $env:MIRO_LAB=(Get-Content "$sandbox/sandbox.txt" -Raw).Trim()+'/data'
+    $labRoot=(Get-Content "$sandbox/sandbox.txt" -Raw).Trim()
+    $env:MIRO_LAB="$labRoot/data"
+    $env:IME_BIN="$labRoot/runtime"
     Write-Output "Isolated data: $env:MIRO_LAB"
 }

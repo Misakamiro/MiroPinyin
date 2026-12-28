@@ -1,0 +1,110 @@
+"""Distinguish implicit model wins from confirmed preferences across processes."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def worker(phase):
+    import ctypes as ct
+    import engine as e
+
+    def prop(name):
+        buf=ct.create_string_buffer(512)
+        e.api.RimeGetProperty(e.session,name,buf,len(buf))
+        return buf.value.decode()
+
+    def set_value(name,value):
+        e.api.RimeSetProperty(e.session,name,value.encode())
+
+    try:
+        if phase=='page':
+            # Keep Rime's separate user dictionary from masking a missed
+            # short-term selection at the end of the visible page.
+            items=e.enter('yuan','员工')
+            assert len(items)>=7
+            e.keypress('7')
+            chosen=e.commit()
+            assert chosen==items[6]
+            same=e.enter('yuan','员工')
+            assert same[0]==chosen, (chosen,same)
+            assert e.enter('yuan','普通员工')[0]!=chosen
+            # A correction inserted after the original Rime page is still a
+            # deliberate choice. Never apply that vote to a different context.
+            for raw,word in [('tonfyifuwu','统一服务'),('jaige','价格')]:
+                items=e.enter(raw,'请提供')
+                assert word in items[1:], (raw,items)
+                if raw=='tonfyifuwu':
+                    assert '同一服务' in items[1:],items
+                e.keypress(str(items.index(word)+1))
+                assert e.commit()==word
+                assert e.enter(raw,'请提供')[0]==word,raw
+                assert e.enter(raw,'其他')[0]!=word,raw
+            return
+        if phase!='once':
+            e.enter('zhineng')
+            learned='智能:user_phrase' in prop(b'test_types')
+            assert learned==(phase=='final'), (phase,prop(b'test_types'))
+            if phase=='final':
+                e.enter('beijing')
+                assert '背景:user_phrase' in prop(b'test_types')
+                return
+        e.api.RimeSetOption(e.session,b'miro_neural',1)
+        for turn in range(1 if phase=='once' else 3):
+            set_value(b'miro_pool','')
+            set_value(b'miro_best','')
+            items=e.enter('zhineng','机器人等')
+            request=prop(b'miro_pool')
+            if turn<2:
+                assert request=='zhineng|只能|智能', (items,request)
+                set_value(b'miro_best',request+'|智能')
+                set_value(b'miro_refresh','1')
+                items=e.keypress(0xffcd)[1]
+            else:
+                assert not request, 'Model must yield to the repeated choice'
+            assert items[0]=='智能'
+            e.keypress(' ')
+            assert e.commit()=='智能'
+        if phase=='repeat':
+            items=e.enter('beijing')
+            assert items.index('背景')>0
+            e.keypress(str(items.index('背景')+1))
+            assert e.commit()=='背景'
+        e.enter('nihao')
+        e.keypress(' ')
+        e.commit()
+    finally:
+        e.api.RimeDestroySession(e.session)
+        e.api.RimeFinalize()
+
+
+if __name__=='__main__':
+    lab=Path(os.environ['MIRO_LAB']).resolve()
+    if lab.name!='data' or not lab.parent.name.startswith('Miro-Test-'):
+        raise SystemExit('Use an isolated engine profile')
+    if len(sys.argv)==2 and lab.parent.name.startswith('Miro-Test-learning-'):
+        worker(sys.argv[1])
+    else:
+        with tempfile.TemporaryDirectory(prefix='Miro-Test-learning-') as tmp:
+            clone=Path(tmp)/'data'
+            shutil.copytree(lab,clone,ignore=shutil.ignore_patterns('*.userdb*','miro_choices.stats*','user.yaml','*.log'))
+            rank=clone/'lua/miro_rank.lua'
+            body=rank.read_text('utf8')
+            start='local first=top[1]'
+            assert body.count(start)==1
+            # The public Rime candidate structure does not expose the translator type.
+            rank.write_text(body.replace(start,start+'''
+  local kinds={}
+  for i,v in ipairs(top) do kinds[i]=v.text..":"..v:get_genuine().type end
+  ctx:set_property('test_types',table.concat(kinds,"|"))
+'''),'utf8')
+            for phase in ('once','repeat','final'):
+                subprocess.run([sys.executable,'-B','-X','utf8',__file__,phase],
+                               env=dict(os.environ,MIRO_LAB=str(clone)),check=True)
+            schema=clone/'build/rime_ice.schema.yaml'
+            schema.write_text(schema.read_text('utf8').replace('enable_user_dict: true','enable_user_dict: false'),'utf8')
+            subprocess.run([sys.executable,'-B','-X','utf8',__file__,'page'],
+                           env=dict(os.environ,MIRO_LAB=str(clone)),check=True)
+        print('PASS model choice is temporary, repeated and manual choices survive engine restart')

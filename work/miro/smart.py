@@ -98,6 +98,11 @@ def build(files, dicts):
     for group, words in candidates.items():
         for word,(code,weight) in sorted(words.items(),key=lambda pair:(pair[0] not in extra[group].split(),-pair[1][1])):
             rows.append(f'{group}\t{word}\t{code}\t{weight}')
+        # Omission of an entire syllable needs a second, domain-specific
+        # signal. Do not treat every common longer compound as intentional.
+        for word in extra[group].split():
+            if 3 <= len(word) <= 4:
+                rows.append(f'{group}\t+{word}\t{words[word][0].replace(" ", "")}')
     for left, options in sorted(contexts.items(),key=lambda pair:-max(pair[1].values()))[:9000]:
         ordered=sorted(options,key=options.get,reverse=True)
         right=' '.join(ordered[:6])

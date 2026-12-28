@@ -46,6 +46,89 @@ public sealed partial class Manager {
         return id+(suffix?Buckets:0);
     }
 
+    // Supplemental rows follow the original table, so older readers still
+    // see exactly the same frequency-ordered buckets. A single edit leaves
+    // either the first or last half intact, including a transposition.
+    const int RecoveryBuckets=65536;
+    static int RecoveryBucket(string key,bool reverse){
+        int h=key.Length*2+(reverse?1:0);
+        for(int i=0;i<Math.Min(6,(key.Length-1)/2);i++)
+            h=(h*31+key[reverse?key.Length-1-i:i]-'a')&0xffff;
+        return h;
+    }
+
+    void WriteUnmarked(BinaryWriter output,HashSet<string> inputs){
+        if(!inputs.Contains("cn_dicts/tencent")||!inputs.Contains("cn_dicts/8105"))return;
+        var table=Safe("cn_dicts/tencent.dict.yaml");
+        var chars=Safe("cn_dicts/8105.dict.yaml");
+        if(!File.Exists(table)||!File.Exists(chars))return;
+        var single=new Dictionary<char,string?>();
+        var bound=new Dictionary<string,string?>();
+        foreach(var line in File.ReadLines(chars)){
+            var f=line.Split('\t',3);
+            if(f.Length<2||f[0].Length!=1||f[1].Length==0||f[1].Any(c=>c is <'a' or >'z'))continue;
+            var ch=f[0][0];
+            single[ch]=single.TryGetValue(ch,out var previous)&&previous!=f[1]?null:f[1];
+        }
+        var words=Safe("cn_dicts/base.dict.yaml");
+        if(inputs.Contains("cn_dicts/base")&&File.Exists(words)){
+            foreach(var line in File.ReadLines(words)){
+                var f=line.Split('\t',3);
+                if(f.Length<2||f[0].Length is <2 or >3||f[0][0]=='#'||
+                   f[0].All(c=>single.GetValueOrDefault(c)!=null))continue;
+                var sounds=f[1].Split(' ');
+                if(sounds.Length!=f[0].Length||sounds.Any(s=>s.Length==0||s.Any(c=>c is <'a' or >'z')))continue;
+                bound[f[0]]=bound.TryGetValue(f[0],out var known)&&known!=f[1]?null:f[1];
+            }
+        }
+        string? Resolve(string word,int pos){
+            if(single.GetValueOrDefault(word[pos]) is {} reading)return reading;
+            string? resolved=null;
+            for(int n=2;n<=3;n++){
+                for(int start=Math.Max(0,pos-n+1);start<=Math.Min(pos,word.Length-n);start++){
+                    if(bound.GetValueOrDefault(word.Substring(start,n)) is not {} code)continue;
+                    var sound=code.Split(' ')[pos-start];
+                    if(resolved!=null&&sound!=resolved)return null;
+                    resolved=sound;
+                }
+            }
+            return resolved;
+        }
+        var rows=new List<string>?[RecoveryBuckets];
+        var spelling=new StringBuilder(48);
+        int count=0;
+        foreach(var line in File.ReadLines(table)){
+            if(++count%2048==0)Cancel.ThrowIfCancellationRequested();
+            int sep=line.IndexOf('\t');
+            if(sep is <3 or >12||!int.TryParse(line.AsSpan(sep+1),out int weight)||weight<=0)continue;
+            var word=line[..sep];
+            spelling.Clear();
+            for(int j=0;j<word.Length;j++){
+                if(word[j] is <'\u3400' or >'\u9fff'||Resolve(word,j) is not {} code){spelling.Clear();break;}
+                spelling.Append(code);
+            }
+            if(spelling.Length is <5 or >36)continue;
+            var key=spelling.ToString();
+            var row=key+":"+word+"\n";
+            int head=RecoveryBucket(key,false),tail=RecoveryBucket(key,true);
+            (rows[head]??=[]).Add(row);
+            if(tail!=head)(rows[tail]??=[]).Add(row);
+        }
+        output.Write("RLEX1\n"u8);
+        long startTable=output.BaseStream.Position;
+        var offsets=new int[rows.Length+1];
+        output.BaseStream.Position+=4*offsets.Length;
+        for(int i=0;i<rows.Length;i++){
+            offsets[i]=checked((int)output.BaseStream.Position);
+            if(rows[i] is not {} bucket)continue;
+            foreach(var row in bucket)output.Write(Encoding.UTF8.GetBytes(row));
+            rows[i]=null;
+        }
+        offsets[^1]=checked((int)output.BaseStream.Position);
+        output.BaseStream.Position=startTable;
+        foreach(int offset in offsets)output.Write(offset);
+    }
+
     internal void BuildLexicon() {
         var dict=Safe("rime_ice.dict.yaml");
         if(!File.Exists(dict))throw new InvalidDataException("缺少主词典。");
@@ -93,6 +176,8 @@ public sealed partial class Manager {
                 offsets[^1]=checked((int)output.BaseStream.Position);
                 output.BaseStream.Position=7;
                 foreach(var pos in offsets)output.Write(pos);
+                output.BaseStream.Position=offsets[^1];
+                WriteUnmarked(output,inputs);
                 output.Flush();
             }
             using(var check=new BinaryReader(File.OpenRead(tmp))) {
@@ -102,6 +187,16 @@ public sealed partial class Manager {
                     var n=check.ReadInt32();
                     if(n<last||n>check.BaseStream.Length)throw new InvalidDataException("索引损坏");
                     last=n;
+                }
+                if(last<check.BaseStream.Length){
+                    check.BaseStream.Position=last;
+                    if(!check.ReadBytes(6).AsSpan().SequenceEqual("RLEX1\n"u8))throw new InvalidDataException("补充索引头无效");
+                    last=checked(last+6+4*(RecoveryBuckets+1));
+                    for(int i=0;i<=RecoveryBuckets;i++){
+                        int pos=check.ReadInt32();
+                        if(pos<last||pos>check.BaseStream.Length)throw new InvalidDataException("补充索引损坏");
+                        last=pos;
+                    }
                 }
                 if(last!=check.BaseStream.Length)throw new InvalidDataException("索引不完整");
             }

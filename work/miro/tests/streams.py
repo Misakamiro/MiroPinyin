@@ -99,7 +99,7 @@ CONTRAST = [
 ]
 
 
-def phrases(root, path):
+def phrases(root, path, skip=0, count=120):
     # Segment only the test prompts. The reference text is never sent to Rime.
     words = {}
     with (root/'cn_dicts/base.dict.yaml').open(encoding='utf8') as source:
@@ -126,10 +126,10 @@ def phrases(root, path):
             parts.append(code+':'+term)
             pos += size
         samples.append(' '.join(parts))
-        if len(samples)==120:
+        if len(samples)==skip+count:
             break
-    assert len(samples)==120
-    return samples
+    assert len(samples)==skip+count
+    return samples[skip:]
 
 
 def replay(root, baseline):

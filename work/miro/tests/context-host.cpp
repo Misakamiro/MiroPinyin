@@ -1,0 +1,183 @@
+// Compile the real edit-session / range-handling code against a deterministic
+// TSF host. Never register a TIP, inspect real windows or inject keystrokes.
+#include <windows.h>
+#include <cstdio>
+#include <string>
+#include <memory>
+#include <algorithm>
+using TfEditCookie = DWORD;
+constexpr int TF_DEFAULT_SELECTION=0,TF_ES_ASYNCDONTCARE=0,TF_ES_READWRITE=6;
+constexpr int TF_ANCHOR_START=0,TF_ANCHOR_END=1,TF_AE_NONE=0,TF_GTP_INCL_TEXT=1;
+constexpr HRESULT TF_S_ASYNC=0x00040300;
+constexpr auto kMiroBusy=L"Local\\Miro.TestFixture.Pending";
+static HWND focus=(HWND)1;
+#define GetFocus() focus
+struct Ref {
+  ULONG refs=1;
+  void AddRef(){++refs;}
+  void Release(){--refs;}
+};
+template<class T> struct com_ptr {
+  T* p=nullptr;
+  com_ptr(T* v=nullptr):p(v){if(p)p->AddRef();}
+  com_ptr(const com_ptr& rhs):com_ptr(rhs.p){}
+  ~com_ptr(){if(p)p->Release();}
+  void Attach(T* v){if(p)p->Release();p=v;}
+  operator T*() const{return p;}
+  T* operator->() const{return p;}
+  T** operator&(){return &p;}
+  com_ptr& operator=(T* v){ if(v)v->AddRef();Attach(v);return *this; }
+  com_ptr& operator=(const com_ptr& v){return *this=v.p;}
+};
+struct ITfRange : Ref {
+  std::wstring text;
+  bool failWrite=false, failRead=false, selected=false;
+  LONG shift=0; ULONG read=0;
+  HRESULT SetText(DWORD,int,const wchar_t* s,LONG n){
+    if(failWrite)return E_FAIL;
+    text.assign(s,n);return S_OK;
+  }
+  HRESULT IsEmpty(DWORD,BOOL* result){*result=!selected;return S_OK;}
+  HRESULT Collapse(DWORD,int){return S_OK;}
+  HRESULT Clone(ITfRange** dest){*dest=this;AddRef();return S_OK;}
+  HRESULT ShiftStart(DWORD,LONG delta,LONG* count,void*){
+    *count=shift=(std::max)(delta,-static_cast<LONG>(text.size()));return S_OK;
+  }
+  HRESULT GetText(DWORD,DWORD,WCHAR* out,ULONG n,ULONG* done){
+    read=n;if(failRead)return E_FAIL;
+    *done=(std::min)(ULONG(-shift),n);text.copy(out,*done,text.size()-*done);return S_OK;
+  }
+  HRESULT CompareStart(DWORD,ITfRange*,int,LONG* n){*n=0;return S_OK;}
+  HRESULT CompareEnd(DWORD,ITfRange*,int,LONG* n){*n=0;return S_OK;}
+};
+struct TF_SELECTION{ITfRange* range;struct{int ase;BOOL fInterimChar;}style;};
+struct ITfComposition : Ref {
+  ITfRange* range;
+  HRESULT GetRange(ITfRange** out){*out=range;range->AddRef();return S_OK;}
+};
+struct IEnumTfRanges:Ref {
+  ITfRange* range;
+  HRESULT Next(int,ITfRange** val,ULONG*){*val=range;range->AddRef();return S_OK;}
+};
+struct ITfEditRecord {
+  BOOL changed=true, text=false;
+  IEnumTfRanges changes;
+  HRESULT GetSelectionStatus(BOOL* value){*value=changed;return S_OK;}
+  HRESULT GetTextAndPropertyUpdates(int,void*,int,IEnumTfRanges** out){
+    if(!text)return E_FAIL;
+    *out=&changes;changes.AddRef();return S_OK;
+  }
+};
+struct ITfContext;
+struct WeaselTSF;
+struct CEditSession {
+  WeaselTSF* _pTextService;
+  ITfContext* _pContext;
+  int refs=1;
+  CEditSession(WeaselTSF* t,ITfContext* c):_pTextService(t),_pContext(c){}
+  virtual HRESULT __stdcall DoEditSession(TfEditCookie)=0;
+  virtual ~CEditSession()=default;
+  void AddRef(){++refs;}
+  void Release(){if(!--refs)delete this;}
+};
+struct ITfContext : Ref {
+  ITfRange range;
+  bool allowed=true, refused=false, delayed=false, failSelect=false, noSelection=false;
+  HRESULT editResult=S_OK;
+  HRESULT RequestEditSession(int,WeaselTSF*,int,HRESULT* result){
+    *result=editResult;
+    return refused?E_FAIL:S_OK;
+  }
+  CEditSession* callback=nullptr;
+  HRESULT RequestEditSession(int,CEditSession* action,int,HRESULT* result){
+    if(refused)return E_FAIL;
+    if(delayed){action->AddRef();callback=action;*result=TF_S_ASYNC;}
+    else *result=action->DoEditSession(1);
+    return S_OK;
+  }
+  void complete(){callback->DoEditSession(1);callback->Release();callback=nullptr;}
+  HRESULT GetSelection(DWORD,int,int,TF_SELECTION* sel,ULONG* n){
+    if(noSelection)return E_FAIL;
+    sel->range=&range;range.AddRef();*n=1;return S_OK;
+  }
+  HRESULT SetSelection(DWORD,int,TF_SELECTION*){return failSelect?E_FAIL:S_OK;}
+};
+struct WeaselTSF:Ref {
+  DWORD _tfClientId=1;
+  com_ptr<ITfContext> _pEditSessionContext;
+  BOOL _async_edit=FALSE;
+  void _UpdateComposition(com_ptr<ITfContext>);
+  ITfComposition* _pComposition=nullptr;
+  bool _IsComposing()const{return _pComposition!=nullptr;}
+  void _EndComposition(ITfContext*,bool){_pComposition=nullptr;}
+  BOOL _InsertText(com_ptr<ITfContext>,const std::wstring&);
+  STDMETHODIMP OnEndEdit(ITfContext*,TfEditCookie,ITfEditRecord*);
+  void MiroUnadvise(){}
+  struct{int clears=0;void FocusOut(){++clears;}}m_client;
+#include "context-state.inc"
+};
+static bool MiroTextScope(ITfContext* c,TfEditCookie,HWND h){return c&&h&&c->allowed;}
+#include "context-code.inc"
+int failures=0;
+static void expect(bool ok,const char* name){
+  if(!ok){printf("FAIL %s\n",name);++failures;}
+}
+int main(){
+  for(int mode=0;mode<17;++mode){
+    ITfContext host;
+    ITfComposition composition;
+    composition.range=&host.range;
+    WeaselTSF ts;
+    ts._pComposition=&composition;
+    ts._miroFocus=focus;
+    ts._miroContext=&host;
+    host.range.failWrite=mode==1;
+    host.refused=mode==2;
+    host.delayed=mode==3||mode==4;
+    host.failSelect=mode==5;
+    auto ok=ts._InsertText(&host,mode==9?L"一二三四五六七八九十十一十二":L"普通输入");
+    if(mode==1||mode==2||mode==5){
+      expect(!ok&&ts.m_client.clears==1,mode==1?"write rejection":mode==2?"session rejection":"selection failure");
+      continue;
+    }
+    if(mode==3){host.range.failWrite=true;host.complete();expect(ok&&ts.m_client.clears==1,"async rejection");continue;}
+    if(mode==4){
+      ts._ResetMiroContext();ts._miroFocus=focus;ts._miroContext=&host;
+      host.range.failWrite=true;host.complete();expect(ts.m_client.clears==1,"late callback ignored");continue;
+    }
+    ITfEditRecord ev;ev.changes.range=&host.range;
+    if(mode==12||mode==13){
+      host.range.read=0;
+      host.allowed=mode!=12;
+      host.noSelection=mode==13;
+      ts.OnEndEdit(&host,1,&ev);
+      expect(!host.range.read&&ts.m_client.clears==1,mode==12?"scope changed during composition":"selection lost during composition");
+      continue;
+    }
+    if(mode>=14){
+      host.refused=mode==14;
+      host.editResult=mode==15?E_FAIL:TF_S_ASYNC;
+      ts._UpdateComposition(&host);
+      expect(ts.m_client.clears==(mode!=16)&&!!ts._async_edit==(mode==16),"outer edit status");
+      continue;
+    }
+    if(mode==6){ts.OnEndEdit(&host,1,&ev);expect(host.range.refs==1,"selection release");continue;}
+    if(mode==9){expect(host.range.read==12&&!ts.m_client.clears,"bounded comparison");continue;}
+    ts._pComposition=nullptr;
+    host.range.read=0;
+    if(mode==7){host.allowed=false;ev.changed=false;ev.text=true;}
+    if(mode==8)host.range.failRead=true;
+    if(mode==10)host.range.selected=true;
+    if(mode==11){ev.changed=false;ev.text=true;host.range.text=L"替换";}
+    ts.OnEndEdit(&host,1,&ev);
+    if(mode==7){expect(!host.range.read&&ts.m_client.clears==1,"private or unknown");continue;}
+    if(mode==8){expect(ts.m_client.clears==1,"unreadable range");continue;}
+    if(mode==10){expect(!host.range.read&&ts.m_client.clears==1,"selected replacement");continue;}
+    if(mode==11){expect(ts.m_client.clears==1,"paste without selection event");continue;}
+    expect(ok&&ts.m_client.clears==0,"retain matching text");
+    host.range.text=L"其他文字";ts.OnEndEdit(&host,1,&ev);
+    expect(ts.m_client.clears==1,"caret moved or replaced");
+  }
+  if(!failures)puts("PASS same caret, changed text, denied scope, read failures, async and refused edits, selection release");
+  return failures!=0;
+}

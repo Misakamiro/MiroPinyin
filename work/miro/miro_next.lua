@@ -25,6 +25,7 @@ local function readings(ctx,prior,text)
   local code=ctx.input
   local value=''
   if #text<=12 and #text>=3 and shortHan(text) and #code<=24 and code:match('^[a-z]+$') then
+    code=lattice.confirmed(code,text)
     for spelling,word in ctx:get_property('miro_preceding'):gmatch('([a-z]+):([^|]+)|') do
       if #text+#word<=12 and #spelling+#code<=24 and prior:sub(-#word)==word then
         value=value..spelling..code..':'..word..text..'|'
@@ -35,13 +36,17 @@ local function readings(ctx,prior,text)
   ctx:set_property('miro_preceding',value)
 end
 
+local function sentence(prior)
+  return (prior:gsub("^.*[,.!?;\r\n]",""):gsub("^.*。",""):gsub("^.*？",""):gsub("^.*！",""):gsub("^.*；",""):gsub("^.*，",""):gsub("^.*、",""))
+end
 local function learnPair(env,prior,code,text,selected)
-  if #prior<6 or #text<3 or #text>12 or #code<2 or #code>16 or not code:match('^[a-z]+$') then return end
+  prior=sentence(prior)
+  if #prior<3 or #text<3 or #text>12 or #code<2 or #code>16 or not code:match('^[a-z]+$') then return end
   local tail=prior:sub(-6)
   if tail==text or not shortHan(tail) or not shortHan(text) then return end
   local count,choices=1,selected and 1 or 0
   for i,entry in ipairs(env.recent) do
-    if entry.tail==tail and entry.code==code then
+    if entry.context==prior and entry.code==code then
       if entry.word==text then
         count=math.min(3,entry.count+1)
         choices=math.min(2,entry.choices+choices)
@@ -50,14 +55,22 @@ local function learnPair(env,prior,code,text,selected)
       break
     end
   end
-  table.insert(env.recent,1,{tail=tail,code=code,word=text,count=count,choices=choices})
+  table.insert(env.recent,1,{context=prior,code=code,word=text,count=count,choices=choices})
   env.recent[49]=nil
 end
 
+local function remembered(entry,prior)
+  return entry.context==prior and (entry.choices>0 or entry.count>=2)
+end
 local function predict(env,prior,text)
-  local combined=(prior..text):gsub("^.*[.!?;\r\n]",""):gsub("^.*。",""):gsub("^.*？",""):gsub("^.*！",""):gsub("^.*；","")
+  local combined=sentence(prior..text)
   if not utf8.len(combined) then return end
-  for size=math.min(8,utf8.len(combined)),2,-1 do
+  local personal={}
+  for _,entry in ipairs(env.recent) do
+    if remembered(entry,combined) then personal[#personal+1]=entry.word end
+    if #personal==3 then break end
+  end
+  for size=math.min(8,utf8.len(combined)),#personal>0 and 1 or 2,-1 do
     local tail=combined:sub(utf8.offset(combined,-size))
     local bucket=env.common[tail:sub(-3)]
     local options=completions[tail]
@@ -65,11 +78,8 @@ local function predict(env,prior,text)
       local _,stop=bucket:find("|"..tail.."=",1,true)
       if stop then options=bucket:match("^[^|]+",stop+1) end
     end
-    if #tail==6 then
-      for i=#env.recent,1,-1 do
-        local recent=env.recent[i]
-        if recent.tail==tail and recent.count>=2 then options=recent.word.." "..(options or "") end
-      end
+    if #personal>0 and (options or size==1) then
+      options=table.concat(personal," ").." "..(options or "")
     end
     if options then
       local chosen={}
@@ -210,6 +220,8 @@ function M.init(env)
   end)
   env.focus=ctx.option_update_notifier:connect(function(context,name)
     if name=="miro_local_context" or name=="ascii_mode" or name=="traditionalization" then
+      -- Rime also scores from commit_history, independently of miro_previous.
+      context.commit_history:clear()
       if not allowed(context) then
         env.recent={}
         context:set_property('miro_recent','')
@@ -271,18 +283,20 @@ function M.func(key,env)
   local ctx=env.engine.context
   if key:release() then return 2 end
   lattice.begin()
+  if not allowed(ctx) and not ctx.commit_history:empty() then ctx.commit_history:clear() end
   if ctx.input=='' or ctx.input=='~' then
     local name=key:repr()
     if moves[name] or name:match('^Control%+[vxzy]$') then
+      ctx.commit_history:clear()
       ctx:set_property('miro_previous','')
       ctx:set_property('miro_preceding','')
     end
     local nextWord=''
     if env.remember and #env.recent>0 and allowed(ctx) then
-      local tail=ctx:get_property('miro_previous'):sub(-6)
+      local prior=sentence(ctx:get_property('miro_previous'))
       for _,entry in ipairs(env.recent) do
-        if entry.tail==tail and entry.count>=2 then
-          if nextWord=='' then nextWord=tail..'|' end
+        if remembered(entry,prior) then
+          if nextWord=='' then nextWord=prior..'|' end
           nextWord=nextWord..entry.code..':'..entry.choices..':'..entry.word..'|'
         end
       end

@@ -1,5 +1,6 @@
 """Run only on a disposable Miro --test configuration, never the live Rime directory."""
 import ctypes as ct
+import hashlib
 import json
 import os
 import sys
@@ -8,13 +9,54 @@ from pathlib import Path
 root = Path(os.environ['MIRO_LAB']).resolve()
 if root.name != 'data' or not root.parent.name.startswith('Miro-Test-') or root.is_symlink():
     raise SystemExit('Use an isolated Miro test directory')
+if __name__=='__main__' and '--isolated' in sys.argv:
+    import shutil
+    import subprocess
+    import tempfile
+
+    # Earlier tests make deliberate selections. A fresh profile prevents
+    # these from silently changing the candidates in an unrelated case.
+    with tempfile.TemporaryDirectory(prefix='Miro-Test-case-') as folder:
+        lab=Path(folder)/'data'
+        shutil.copytree(root,lab,ignore=shutil.ignore_patterns('*.userdb*','user.yaml','miro_choices.stats*','*.log'))
+        if '--skip-search' in sys.argv:
+            lattice=lab/'lua/miro_lattice.lua'
+            body=lattice.read_text('utf8')
+            start='function M.search(env,raw,first,prior,started)\n'
+            assert body.count(start)==1
+            lattice.write_text(body.replace(start,start+'  if true then return end\n'),'utf8')
+        if '--personal' in sys.argv:
+            translator=lab/'lua/miro.lua'
+            body=translator.read_text('utf8')
+            # Cross a refresh interval on every key and observe the table
+            # identity. This test does not depend on a particular CPU speed.
+            start='  local function emit(text,rank)'
+            assert body.count(start)==1
+            body='local now=0\nlocal os={time=function() now=now+1 return now end}\n'+body.replace(start,
+                '  env.engine.context:set_property("test_reused",env.observed==env.entries and "1" or "0")\n'
+                '  env.observed=env.entries\n'+start)
+            translator.write_text(body,'utf8')
+            (lab/'miro_words.tsv').write_text('首份\tmiroab\t100\n','utf8')
+        args=[arg for arg in sys.argv[1:] if arg not in ('--isolated','--skip-search')]
+        subprocess.run([sys.executable,'-B','-X','utf8',__file__,*args],env=dict(os.environ,MIRO_LAB=str(lab)),check=True)
+    sys.exit(0)
 if '--words' in sys.argv:
     from streams import replay
     replay(root, '--baseline' in sys.argv)
     sys.exit(0)
-binary = Path(os.environ['IME_BIN'])
+binary = Path(os.environ['IME_BIN']).resolve()
+if binary.name!='runtime' or not binary.parent.name.startswith('Miro-Test-'):
+    raise SystemExit('Use the extracted standalone runtime, never the system IME')
+bundle = json.loads((binary/'runtime.json').read_text('utf8'))
+digest = hashlib.sha256((binary/'rime.dll').read_bytes()).hexdigest()
+if digest!=bundle['files']['rime.dll'] or digest!='61f5793a3dffd532b06cd9aef4db0314c4abcbf75d007e4b4da813bd910c7e62':
+    raise SystemExit('Unexpected test engine')
+
 handle = os.add_dll_directory(str(binary))
 api = ct.CDLL(str(binary/'rime.dll'))
+loaded = ct.create_unicode_buffer(32768)
+if not ct.windll.kernel32.GetModuleFileNameW(ct.c_void_p(api._handle),loaded,len(loaded)) or Path(loaded.value).resolve()!=binary/'rime.dll':
+    raise SystemExit('Loaded a different runtime')
 ptr, string, integer = ct.c_void_p, ct.c_char_p, ct.c_int
 
 class Traits(ct.Structure):
@@ -38,6 +80,7 @@ api.RimeSetup(ct.byref(traits))
 if "--compile" in sys.argv:
     api.RimeDeployerInitialize(ct.byref(traits))
     build.mkdir(exist_ok=True)
+    print('Compiled runtime',binary,bundle['librime'],digest)
     for name in ('melt_eng','radical_pinyin'):
         assert api.RimeDeploySchema(encoded(root/(name+'.schema.yaml')))
     assert api.RimeDeployConfigFile(b'default.yaml',b'config_version')
@@ -98,6 +141,196 @@ def measure():
 
 def main():
     global cases
+    if '--personal' in sys.argv:
+        assert root.parent.name.startswith('Miro-Test-case-')
+        words=root/'miro_words.tsv'
+        assert enter('miroab')[0]=='首份'
+        enter('x')
+        reused=ct.create_string_buffer(8)
+        assert api.RimeGetProperty(session,b'test_reused',reused,len(reused))
+        assert reused.value==b'1','Unchanged personal words were parsed again'
+        words.write_text('最新\tmiroab\t100\n','utf8')
+        assert enter('miroab')[0]=='最新'
+        words.write_text('','utf8')
+        assert '最新' not in enter('miroab')
+        print('PASS personal phrase reuse, equal-size replace, empty list')
+        return
+    if '--repair-commit' in sys.argv:
+        # A complete final syllable can break a near tie. Do not lose
+        # either reading when there is no such evidence.
+        assert enter('zhwnshi')[:1]==['真是']
+        assert {'进入','金额'} <= set(enter('jineu'))
+        assert enter('sanweituxian')[:1]==['三维图像']
+        for raw,word in [('dittie','地铁'),('toruu','投入'),('busgu','部署'),
+                         ('haokna','好看'),('shuiliffang','水立方'),('mianxxiang','面向')]:
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+            items=enter(raw)
+            assert word in items,(raw,items)
+            index=items.index(word)
+            _,remaining=keypress(str(index+1) if index else ' ')
+            assert commit()==word,(raw,items,remaining)
+            ctx=Context(ct.sizeof(Context)-4)
+            assert api.RimeGetContext(session,ct.byref(ctx))
+            try:
+                assert (ctx.f or b'').strip() in (b'',b'~'),(raw,ctx.f)
+            finally:
+                api.RimeFreeContext(ct.byref(ctx))
+        for raw,prefix,rest in [('nihaoma','你好','吗'),('shuruf','输入','法')]:
+            items=enter(raw)
+            _,remaining=keypress(str(items.index(prefix)+1))
+            assert not commit() and rest in remaining,(raw,remaining)
+        for raw,prefix,rest in [('jijuffazhan','集聚','发展'),('jijuffazhan','几句','发展'),
+                                ('gaoxiaodeuha','搞笑','的话')]:
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+            items=enter(raw)
+            _,remaining=keypress(str(items.index(prefix)+1))
+            assert not commit() and remaining[:1]==[rest],(raw,prefix,remaining)
+            keypress(' ')
+            assert commit()==prefix+rest,(raw,prefix)
+        print('PASS correction consumes all mistyped keys, intentional prefix selection preserves the rest')
+        return
+    if '--repair-order' in sys.argv:
+        for raw,expected in [('shwnme','什么'),('xinnxi','信息'),('haokna','好看'),
+                             ('jijuffazhan','集聚发展'),('xiangcnuzhenxing','乡村振兴')]:
+            items=enter(raw)
+            assert items[:1]==[expected] and len(items)>1,(raw,items)
+            keypress(' ')
+            assert commit()==expected
+        api.RimeSetOption(session,b'miro_local_context',0)
+        api.RimeSetOption(session,b'miro_local_context',1)
+        for raw,expected in [('mdidi','目的地'),('zouchqu','走出去'),('nidei','你得'),
+                             ('shuruf','输入法'),('zdj','战斗机')]:
+            items=enter(raw)
+            assert items[:1]==[expected],(raw,items)
+        assert '香酥鸭' in enter('xiangsy')
+        for prior,raw,goal in [('请结合','shanxiawen','上下文'),('请切换','shurufaa','输入法'),
+                               ('请参考','shangxiwaen','上下文')]:
+            items=enter(raw,prior)
+            assert items[:1]==[goal],(raw,items)
+        print('PASS unique corrections, ambiguous readings, abbreviations and strong cues')
+        return
+    if '--unmarked' in sys.argv:
+        # These errors are also legal syllable sequences. Preserve the
+        # literal interpretation and make the correction selectable.
+        for raw,target in [('goutonglanluo','沟通联络'),('dongzuolixing','动作类型'),
+                           ('pieyuyipi','培育一批'),('shengtaihunajingbu','生态环境部')]:
+            items=enter(raw)
+            assert target in items[1:] and items.count(target)==1,(raw,items)
+            keypress(str(items.index(target)+1))
+            assert commit()==target
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+        missing=[]
+        for raw,target in [('meilanfangdajuuyan','梅兰芳大剧院'),('zsihennuli','自身努力'),
+                           ('tonfyifuwu','统一服务'),('jijuffazhan','集聚发展'),
+                           ('gaoxiaodeuha','搞笑的话'),('ixetongjizhi','协同机制')]:
+            values=enter(raw)
+            if target not in values:
+                missing.append((raw,values[:3]))
+                continue
+            idx=values.index(target)
+            keypress(str(idx+1) if idx else ' ')
+            assert commit()==target
+        assert not missing,missing
+        print('PASS unmarked public words after missing, swapped, doubled and neighbouring keys')
+        return
+    if '--short-repair' in sys.argv:
+        # A bad initial must be recoverable even if the base menu is empty.
+        cases_short=[('ianying','电影'),('iushi','就是'),('uhida','回答'),
+                     ('jaige','价格'),('jineu','进入'),('tiuzi','投资'),
+                     ('xhenghe','整合'),('chiu','持续')]
+        missed=[]
+        for raw,word in cases_short:
+            items=enter(raw)
+            if word not in items:
+                missed.append((raw,word,items[:3]))
+                continue
+            index=items.index(word)
+            keypress(' ' if not index else str(index+1))
+            assert commit()==word,(raw,word)
+        assert not missed,missed
+        for raw,word in [('shuru','输入'),('jiage','价格'),('daka','打卡'),('xianz','现在')]:
+            assert enter(raw)[0]==word,raw
+        print('PASS bad initials, omitted, swapped and neighbouring letters, literal readings and Space')
+        return
+    if '--tail' in sys.argv:
+        for raw,literal,ending in [('pinyi','拼一','拼音'),('ruanjia','软甲','软件'),
+                                   ('douzhen','斗阵','斗争'),('baoba','爆吧','宝宝')]:
+            items=enter(raw)
+            assert items[:1]==[literal] and ending in items[1:],(raw,items)
+        assert '噬骨' in enter('shigu')
+        probes=[
+            ('pinyin','拼音','shuru','输入法','输入'),
+            ('piny','拼音','shuru','输入法','输入'),
+            ('pinyi','拼音','shuru','输入法','输入'),
+            ('pinyiin','拼音','shuru','输入法','输入'),
+            ('ruanjian','软件','gengxi','更新','更细'),
+            ('ruanjia','软件','gengxi','更新','更细'),
+            ('ruanjina','软件','gengxi','更新','更细'),
+            ('bianyi','编译','daba','打包',None),
+            ('gongjiao','公交','daba','大巴',None),
+            ('zuihou','最后','pinche','拼成','拼车'),
+            ('shangban','上班','daka','打卡',None),
+            ('xiatian','夏天','jiaqi','假期',None),
+            ('xianlu','线路','gengxi','更细',None),
+            ('zhongguo','中国','guojia','国家',None),
+            ('zhongguo','中国','kexue','科学',None),
+            ('ruguo','如果','nimei','你没',None),
+            ('nihai','你还','jide','记得',None),
+        ]
+        failures=[]
+        for code,left,raw,desired,literal in probes:
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+            options=enter(code)
+            assert left in options,(code,options)
+            idx=options.index(left)
+            keypress(' ' if not idx else str(idx+1))
+            actual=commit()
+            assert actual==left,(actual,left)
+            items=enter(raw,actual)
+            if not items or items[0]!=desired or literal and literal not in items[:3]:
+                failures.append((left,raw,items[:3]))
+        for prior,raw,word in [('','shuru','输入'),('请在这里','shuru','输入'),
+                               ('拼音。','shuru','输入'),('','shuruf','输入法'),
+                               ('下班一起','pinche','拼车')]:
+            items=enter(raw,prior)
+            if items[:1]!=[word]:failures.append((prior,raw,items[:3]))
+        assert not failures,failures
+        print('PASS contextual abbreviated endings, literal alternatives, neutral and competing readings')
+        return
+    if '--rank-policy' in sys.argv:
+        def pool(raw, prior):
+            api.RimeSetProperty(session,b'miro_pool',b'')
+            items=enter(raw,prior)
+            value=ct.create_string_buffer(256)
+            api.RimeGetProperty(session,b'miro_pool',value,len(value))
+            return items,value.value.decode()
+        api.RimeSetOption(session,b'miro_neural',1)
+        assert not pool('zhineng','')[1]
+        assert not pool('shi','一')[1], 'One-character context must not trigger reranking'
+        assert not pool('chongzhi','密码')[1], 'Explicit topic must win'
+        prefix=''
+        for raw in ('jiqiren','deng'):
+            enter(raw,prefix)
+            keypress(' ')
+            prefix+=commit()
+        assert prefix=='机器人等',prefix
+        items,request=pool('zhineng','机器人等')
+        assert request=='|'.join(['zhineng']+items[:2]),(request,items)
+        assert '智能' in items[:2]
+        api.RimeSetProperty(session,b'miro_best',(request+'|'+items[1]).encode())
+        api.RimeSetProperty(session,b'miro_refresh',b'1')
+        reordered=keypress(0xffcd)[1]
+        assert reordered[:2]==items[:2][::-1],reordered
+        keypress(' ')
+        assert commit()==reordered[0]
+        api.RimeSetOption(session,b'miro_local_context',0)
+        assert not pool('jingdian','附近有哪些')[1]
+        print('PASS protected topic, bounded pair, disabled context, displayed and committed choice')
+        return
     if '--imports' in sys.argv:
         for raw,goal in [('feilanxingzhan','绯蓝星栈'),('lanxiyunzhan','蓝汐云栈'),('huiyuan','灰原')]:
             values=enter(raw)
@@ -128,15 +361,18 @@ def main():
         times=sorted(latencies[20:])
         mem=(ct.c_size_t*10)()
         assert ct.windll.psapi.GetProcessMemoryInfo(ptr(-1),ct.byref(mem),80)
-        stats={'variant':'1.5','RSS_MiB':mem[2]>>20,'p50':round(times[len(times)//2],3),'p95':round(times[int(.95*len(times))],3),
+        stats={'variant':os.environ['MIRO_TEST_VERSION'],'weasel':bundle['weasel'],'librime':bundle['librime'],'engine_sha256':digest,'RSS_MiB':mem[2]>>20,'p50':round(times[len(times)//2],3),'p95':round(times[int(.95*len(times))],3),
                'p99':round(times[int(.99*len(times))],3)}
         for group in ('core','holdout','all'):
             part=[x for x in values if group=='all' or x[0]==group]
             stats[group]=[sum(x[4]==1 for x in part),sum(x[4]>0 for x in part),len(part)]
             stats[group+'_top3']=sum(0<x[4]<=3 for x in part)
         print(stats)
-        (root/'miro15final.json').write_text(json.dumps([stats,values],ensure_ascii=False),'utf8')
+        (root/'accuracy.json').write_text(json.dumps([stats,values],ensure_ascii=False),'utf8')
         assert stats['all'][0]>=613 and stats['all_top3']>=622
+        # Case-preserving exact spellings from the enabled mixed table.
+        for word in ('CMake','Rust','Qwen'):
+            assert enter(word.lower())[0]==word,word
         sys.exit(0)
     if "--long" in sys.argv:
         rescued=0
@@ -199,13 +435,18 @@ def main():
                 assert commit()==goal
         for prefix,goal in [('蓝莓','经历'),('柠檬','经理')]:
             assert enter('jingli',prefix)[0]==goal,(prefix,goal)
-        for _ in range(2):
-            choices=enter('huifu','系统')
-            assert choices[0]=='恢复' and '回复' in choices,choices
-            keypress(str(choices.index('回复')+1))
-            assert commit()=='回复'
+        choices=enter('huifu','系统')
+        assert choices[0]=='恢复' and '回复' in choices,choices
+        keypress(str(choices.index('回复')+1))
+        assert commit()=='回复'
         assert enter('huifu','系统')[0]=='回复'
+        assert enter('huifu','备份系统')[0]=='恢复'
         assert enter('huifu','备份')[0]=='恢复'
+        assert enter('xitong')[0]=='系统'
+        predicted=keypress(' ')[1]
+        assert commit()=='系统' and predicted[:1]==['回复'],predicted
+        assert enter('huifu','系统')[0]=='回复'
+        print('PASS single manual selection, same-context prediction and different context with shared suffix')
         api.RimeSetOption(session,b'miro_local_context',0)
         api.RimeSetOption(session,b'miro_local_context',1)
         assert enter('huifu','系统')[0]=='恢复'
