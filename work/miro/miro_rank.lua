@@ -194,7 +194,7 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   -- a context rule or a confident exact homophone can still outrank them.
   local learned=source=='user_phrase' or source=='miro_favorite'
   local opening=not learned and prior=='' and env.openers[raw]
-  local topic,linked,habit,compound
+  local topic,linked,habit,compound,review,alternative
   if prior~='' and #raw<=16 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
     topic=topics[raw] and preference(raw,prior,env,seen)
     local candidate=seen[recent]
@@ -203,11 +203,11 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
     end
     if not topic and not habit then
       local confirmed=ctx:get_property('miro_preceding')
-      compound=lattice.follow(env,raw,prior,confirmed,seen,first)
+      compound,review,alternative=lattice.follow(env,raw,prior,confirmed,seen,first)
       if not compound then linked=continuation(env,raw,prior,first,seen,ctx) end
       if (not compound or compound==first.text) and not linked and not learned then
         linked=lattice.finish(env,raw,prior,confirmed,first)
-        if linked then compound=nil end
+        if linked then compound,review=nil,nil end
       end
       if not compound and not linked and source=='phrase' then
         compound=lattice.bridge(env,raw,prior,confirmed,seen,first)
@@ -231,8 +231,8 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
       return false
     end
   end
-  if learned and (not wanted or wanted==first.text) then return wanted end
-  if #raw<4 and not wanted then return end
+  if learned and not review and (not wanted or wanted==first.text) then return wanted,alternative end
+  if #raw<4 and not wanted then return nil,alternative end
   local repair
   local mixed=env.abbrev[raw:sub(1,2)]
   local short=mixed and mixed:match('|'..raw..'=([^;]+);')
@@ -270,6 +270,7 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   end
   if wanted and (compound or linked or opening or env.acronyms[raw] or seen[wanted] or env.words[wanted] or raw=='haiy' or raw=='queshi' or raw=='huiyuan' or lattice.contains(env,raw,wanted)) then
     promote(wanted,1)
+    if review then return false end
   elseif repair and not (exact and first._end==#raw and first.text==exact) then
     if repair.lo then
       local mark=repair.lo..":"..repair.hi
@@ -341,7 +342,7 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
       local frequent=lattice.dominant(env,raw,first,seen)
       if frequent then promote(frequent,1) end
       -- A dictionary frequency alone must not veto a clear local context.
-      return false
+      return false,alternative
     end
   end
   return wanted or repair or env.offered or top[1]~=first
@@ -386,6 +387,7 @@ end
 local function offerPrefix(top,raw,hints,protected,state)
   local cue=tonumber(hints:match("^(%d+)|")) or 0
   local best,score,strong,tied,slot=nil,0,false,false,2
+  local initial,shared
   for mark,reading,word in hints:gmatch("([!+]?)([a-z.]+):([^|]+)|") do
     local shown=mark==""
     if (shown or #raw>=2) and reading:byte()==raw:byte() then
@@ -396,6 +398,13 @@ local function offerPrefix(top,raw,hints,protected,state)
       if code==raw then match=6
       elseif code:sub(1,#raw)==raw then match=4
       elseif #raw>=2 and reading:gsub("([a-z])[a-z]*","%1"):gsub("%.","")==raw then match=2 end
+      if match==4 and #raw>=2 and reading:sub(#raw+1,#raw+1)=="." and
+         reading:sub(1,#raw)==raw and utf8.offset(word,2)==4 then
+        local head=word:sub(1,3)
+        if not initial then initial=head
+        elseif initial==head then shared=true
+        else initial="" end
+      end
       if match>0 and shown then match=match+1 end
       if match>score then
         best,score,tied=word,match,false
@@ -424,6 +433,14 @@ local function offerPrefix(top,raw,hints,protected,state)
   local cand=Candidate("miro_prefix",0,#raw,best,"")
   cand.preedit=first.preedit and first.preedit:gsub(" ","")==raw and first.preedit or raw
   table.insert(top,promote and 1 or math.min(slot,#top+1),cand)
+  -- 医院 and 医生 also support selecting just 医. Keep the first three
+  -- alternatives and require the complete syllable, never a single initial.
+  if shared and initial~="" then
+    for _,item in ipairs(top) do if item.text==initial then return end end
+    local single=Candidate("miro_prefix",0,#raw,initial,"")
+    single.preedit=raw
+    table.insert(top,math.min(5,#top+1),single)
+  end
 end
 
 function M.func(input,env)
@@ -489,8 +506,12 @@ function M.func(input,env)
       end
     end
   end
+  local nextItem=distinct(input)
   local function flush()
-    local protected=offset==0 and rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
+    local protected,alternative
+    if offset==0 then
+      protected,alternative=rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
+    end
     -- Compare two complete homophones, or up to three for a single Han
     -- character. A bad third item must not invalidate a usable pair.
     if not protected and #top>=2 and #prior>=6 and #raw<=16 and
@@ -500,15 +521,33 @@ function M.func(input,env)
       if width<=9 and a.text~=b.text and comparable(raw,a,width) and comparable(raw,b,width) and
          lattice.contains(env,raw,a.text) and lattice.contains(env,raw,b.text) then
         local request=raw.."|"..a.text.."|"..b.text
-        local third=width==3 and c and c.text~=a.text and c.text~=b.text and
-                    comparable(raw,c,width) and lattice.contains(env,raw,c.text)
+        local thirdIndex=3
+        -- A weak compound may nominate one visible homophone for the
+        -- third score. Leave the page untouched until a winner is known.
+        if width==3 and alternative and alternative~=a.text and alternative~=b.text and
+           c and c.text~=alternative then
+          local page=math.min(9,env.engine.schema.page_size or 7)
+          if #top<limit then page=math.min(page,#top) end
+          for i=4,page do
+            if not top[i] then top[i]=nextItem() end
+            local candidate=top[i]
+            if not candidate then break end
+            if candidate.text==alternative and comparable(raw,candidate,width) and
+               lattice.contains(env,raw,alternative) then
+              c,thirdIndex=candidate,i
+              break
+            end
+          end
+        end
+        local third=thirdIndex>3 or (width==3 and c and c.text~=a.text and c.text~=b.text and
+                    comparable(raw,c,width) and lattice.contains(env,raw,c.text))
         if third then request=request.."|"..c.text end
         ctx:set_property("miro_pool",request)
         local result=ctx:get_property("miro_best")
         local index
         if result~="" then
           if result==request.."|"..b.text then index=2
-          elseif third and result==request.."|"..c.text then index=3 end
+          elseif third and result==request.."|"..c.text then index=thirdIndex end
         end
         if index then
           -- A model-selected first choice must not immediately become a
@@ -563,7 +602,7 @@ function M.func(input,env)
     end
     top=nil
   end
-  for cand in distinct(input) do
+  for cand in nextItem do
     if top then
       top[#top+1]=cand
       if #top==limit then flush() end

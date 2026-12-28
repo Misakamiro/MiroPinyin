@@ -500,12 +500,16 @@ function M.func(key,env)
     ctx:clear()
   end
   if not allowed(ctx) then return 2 end
-  if hints and anchor==ctx:get_property('miro_previous') and key:repr():match("^[a-z]$") then
+  -- A later letter cannot repair a mismatched initial. Drop the whole list
+  -- before the ranking filter starts its per-key work.
+  local name=key:repr()
+  if hints and anchor==ctx:get_property('miro_previous') and
+     name:match("^[a-z]$") and hints:find("[|!+]"..name) then
     env.activePrior=anchor
     ctx:set_property("miro_prefix",hints)
   end
   if not shown then return 2 end
-  local num=tonumber(key:repr())
+  local num=tonumber(name)
   local idx=0
   for option in choices:gmatch("%S+") do
     idx=idx+1
@@ -516,7 +520,7 @@ function M.func(key,env)
       return 1
     end
   end
-  if key:repr()=="Escape" then return 1 end
+  if name=="Escape" then return 1 end
   return 2
 end
 return M

@@ -121,34 +121,86 @@ function M.contains(env,key,word)
   return bucket(env,key,false):find("\n"..key..":"..word..":",1,true)~=nil
 end
 
+local function recoveryRange(env,raw,size,side)
+  local id=size*2+side
+  for j=1,math.min(6,math.floor((size-1)/2)) do
+    id=(id*31+raw:byte(side==0 and j or #raw-j+1)-97)%65536
+  end
+  return string.unpack("<I4I4",env.recovery,id*4+1)
+end
+
+-- A matching bucket alone says nothing about the reading or the context.
+-- Only a unique one-character extension of the exact committed text qualifies.
+local function extension(env,key,left)
+  if not env.recovery or #key<5 or #key>36 then return end
+  local start,stop=recoveryRange(env,key,#key,0)
+  if stop<=start or stop-start>16384 then return end
+  local file=io.open(env.lex_path,'rb')
+  if not file then return end
+  local block=file:seek('set',start) and file:read(stop-start)
+  file:close()
+  if not block or #block~=stop-start then return end
+  local best
+  for spelling,word in block:gmatch('([a-z]+):([^\n]+)\n') do
+    if spelling==key and #word==#left+3 and word:sub(1,#left)==left then
+      if best and best~=word:sub(-3) then return end
+      best=word:sub(-3)
+    end
+  end
+  return best
+end
+
 -- A word may straddle several space presses. Query only the prefix buckets
 -- for the exact readings already committed, longest suffix first.
 local connectors="和与或而但也就都又及"
 function M.follow(env,raw,prior,confirmed,seen,first)
   if not env.offsets or confirmed=='' or #raw>12 or not complete(env,raw) then return end
   if #first.text==3 and first._end==#raw and connectors:find(first.text,1,true) then return end
+  local alternative
   for code,left in confirmed:gmatch('([a-z]+):([^|]+)|') do
     if prior:sub(-#left)==left then
-      local best,score,runner=nil,0,0
+      local best,score,runner,current=nil,0,0,false
       for _,hit in ipairs(lookup(env,code..raw,8)) do
         local word,weight=hit[1],hit[2]
         if word:sub(1,#left)==left and #word>#left and #word<=#left+9 then
           local right=word:sub(#left+1)
+          if right==first.text then current=true end
           if weight>score then
             if right~=best then runner=score end
             best,score=right,weight
           elseif right~=best then runner=math.max(runner,weight) end
         end
       end
+      if score==0 and #left==12 and syllables[raw] and #first.text==3 and first._end==#raw then
+        local extra=extension(env,code..raw,left)
+        if extra and M.contains(env,raw,extra) then return extra end
+      end
       if best and score>=3*runner then
         local minimum=#left==3 and (#best==3 and 120000 or 1000) or 100
         if #best==3 and #left>3 then minimum=3000 end
-        if score>=minimum and (seen[best] or (#left>=6 and score>=30000)) then
-          return best
+        -- With a single confirmed character, a frequent pair can fall
+        -- beyond the page. Do not displace a competing dictionary pair.
+        local restore=#left==3 and #best==3 and not seen[best] and not current and
+            score>=minimum and #first.text==3 and first._end==#raw and
+            syllables[raw] and M.contains(env,raw,best)
+        if score>=minimum and (seen[best] or restore or (#left>=6 and score>=30000)) then
+          -- A short suffix such as 地址 can favour 码 while the full
+          -- question calls for 吗. Retain the dictionary order on timeout.
+          local review=false
+          if #best==3 and #left==6 and score<30000 then
+            local previous=prior:sub(-9,-7)
+            local cp=utf8.len(previous)==1 and utf8.codepoint(previous)
+            review=cp and cp>=0x3400 and cp<=0x9fff
+          end
+          return best,review
+        end
+        if not alternative and #left>=6 and #best==3 and score>=100 and syllables[raw] then
+          alternative=best
         end
       end
     end
   end
+  return nil,false,alternative
 end
 
 -- A confirmed compound can justify a missing ending even when the typed
@@ -436,13 +488,8 @@ local function unmarked(env,raw)
   if not file then return end
   local best,alternate,spelling,score,tied=nil,nil,nil,math.huge,false
   for size=math.max(5,#raw-1),math.min(36,#raw+1) do
-    local width=math.min(6,math.floor((size-1)/2))
     for side=0,1 do
-      local id=size*2+side
-      for j=1,width do
-        id=(id*31+raw:byte(side==0 and j or #raw-j+1)-97)%65536
-      end
-      local start,stop=string.unpack("<I4I4",env.recovery,id*4+1)
+      local start,stop=recoveryRange(env,raw,size,side)
       if stop>start and stop-start<=65536 and file:seek('set',start) then
         local block=file:read(stop-start) or ''
         for key,word in block:gmatch('([a-z]+):([^\n]+)\n') do

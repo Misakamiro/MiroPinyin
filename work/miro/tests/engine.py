@@ -39,7 +39,7 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             (lab/'miro_words.tsv').write_text('首份\tmiroab\t100\n','utf8')
         if '--priority' in sys.argv:
             (lab/'miro_words.tsv').write_text('经典\tjingdian\t10\n背景\tbeijing\t100\n'
-                                              '市\tshi\t100\n舍\tshe\t100\n充值\tchongzhi\t10\n'
+                                              '市\tshi\t100\n舍\tshe\t100\n关\tguan\t100\n充值\tchongzhi\t10\n'
                                               '的\tde\t10\n你\tni\t100\n','utf8')
             (lab/'miro_import_pins.tsv').write_text('时间\tshijian\n北京\tbeijing\n','utf8')
             import time
@@ -274,6 +274,10 @@ def main():
         start('shurufa','输入法')
         items=type_keys('shengyin')
         assert items[0]=='声音' and '设置' not in items,items
+        for code,left in [('shurufa','输入法'),('younaxie','有哪些')]:
+            start(code,left)
+            keypress('j')
+            assert not property_value('miro_prefix'),left
         assert '水器' in start('dianre','电热')
         items=type_keys('shuiqi')
         assert '水器' in items and '水汽' in items,items
@@ -565,7 +569,7 @@ def main():
         assert not failures,failures
         print('PASS contextual abbreviated endings, literal alternatives, neutral and competing readings')
         return
-    if '--rank-policy' in sys.argv or '--priority' in sys.argv:
+    if '--rank-policy' in sys.argv or '--priority' in sys.argv or '--single-context' in sys.argv:
         def pool(raw, prior):
             enter(raw[:-1],prior)
             api.RimeSetProperty(session,b'miro_pool',b'')
@@ -579,6 +583,67 @@ def main():
             api.RimeSetProperty(session,b'miro_refresh',b'1')
             return keypress(0xffcd)[1]
         api.RimeSetOption(session,b'miro_neural',1)
+        if '--single-context' in sys.argv:
+            def confirmed(*parts):
+                api.RimeSetOption(session,b'miro_local_context',0)
+                api.RimeSetOption(session,b'miro_local_context',1)
+                prior=''
+                for raw,word in parts:
+                    items=enter(raw,prior)
+                    assert word in items,(prior,raw,word,items)
+                    index=items.index(word)
+                    keypress(str(index+1) if index else ' ')
+                    assert commit()==word
+                    prior+=word
+                return prior
+
+            prior=confirmed(('zhongguo','中国'),('kexue','科学'),('jishu','技术'))
+            items,request=pool('guan',prior)
+            assert items[0]=='馆' and not request,(items,request)
+            assert '官' in items and items.count('馆')==1
+            keypress(str(items.index('官')+1))
+            assert commit()=='官'
+            assert pool('guan',prior)[0][0]=='官','Respect the explicit choice'
+            prior=confirmed(('chengshi','城市'),('guanli','管理'))
+            items,request=pool('wei',prior)
+            assert items[0]=='委' and not request,(items,request)
+            assert pool('wei','城市管理。')[0][0]!='委'
+            assert pool('wei','别的前文')[0][0]!='委'
+            prior=confirmed(('baohu','保护'))
+            assert pool('he',prior)[0][0]=='和'
+            prior=confirmed(('ni','你'),('zhidao','知道'),('juti','具体'),('dizhi','地址'))
+            items,request=pool('ma',prior)
+            assert items[:2]==['码','吗'] and request.startswith('ma|码|吗'),(items,request)
+            assert refresh(request,'吗')[0]=='吗'
+            prior=confirmed(('dizhi','地址'))
+            items,request=pool('ma',prior)
+            assert items[0]=='码' and not request,(items,request)
+            assert not pool('ma','IP地址')[1],'A non-Han prefix does not add Chinese context'
+            assert not pool('ma','刚才。地址')[1]
+            prior=confirmed(('zhichi','支持'),('wenyi','文艺'))
+            items,request=pool('yuan',prior)
+            assert '院' in items[3:7] and request.split('|')==['yuan',*items[:2],'院'],(items,request)
+            assert refresh('yuan|原|远|员','员')==items,'Stale third score must not reorder the page'
+            promoted=refresh(request,'院')
+            assert promoted==['院']+[word for word in items if word!='院'],(items,promoted)
+            keypress(' ')
+            assert commit()=='院'
+            prior=confirmed(('can','餐'))
+            items,_=pool('guan',prior)
+            assert items[0]=='馆' and '关' in items,items
+            keypress(' ')
+            assert commit()=='馆'
+            prior=confirmed(('di','地'))
+            assert pool('zhi',prior)[0][0]=='址'
+            prior=confirmed(('zhuanke','专科'))
+            items,_=pool('yi',prior)
+            assert '医' in items and items.count('医')==1 and '医院' in items,items
+            keypress(str(items.index('医')+1))
+            assert commit()=='医'
+            items,_=pool('yuan',prior+'医')
+            assert items[0]=='院',items
+            print('PASS confirmed compounds, homophone alternatives and changed context')
+            return
         if '--priority' in sys.argv:
             assert enter('shurufa')[0]=='输入法'
             assert '设置' in keypress(' ')[1] and commit()=='输入法'
@@ -586,6 +651,9 @@ def main():
             for key in 'she':
                 _,items=keypress(key)
             assert items[0]=='舍' and '设置' in items,items
+            api.RimeSetProperty(session,b'miro_preceding','kexuejishu:科学技术|jishu:技术|'.encode())
+            items,request=pool('guan','中国科学技术')
+            assert items[0]=='关' and not request,(items,request)
             for raw,word in [('de','的'),('ni','你')]:
                 items=enter(raw)
                 assert items[0]==word and items.count(word)==1,(raw,items)
