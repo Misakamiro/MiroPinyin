@@ -20,6 +20,18 @@ def worker(phase):
         e.api.RimeSetProperty(e.session,name,value.encode())
 
     try:
+        if phase=='pair':
+            assert e.enter('kaifa')[0]=='开发'
+            e.keypress(' ')
+            assert e.commit()=='开发'
+            assert e.enter('jingli','开发')[0]=='经理'
+            e.keypress(' ')
+            assert e.commit()=='经理'
+            return
+        if phase=='pair-check':
+            e.enter('jingli')
+            assert '经理:user_phrase' not in prop(b'test_types'),'A local pair escaped into global word frequency'
+            return
         if phase=='mixed':
             assert e.enter('gongsyemeishuo')[0]=='公司也没说'
             e.keypress(' ')
@@ -125,6 +137,11 @@ if __name__=='__main__':
   ctx:set_property('test_types',table.concat(kinds,"|"))
 '''+start),'utf8')
             for phase in ('once','repeat','final','mixed'):
+                subprocess.run([sys.executable,'-B','-X','utf8',__file__,phase],
+                               env=dict(os.environ,MIRO_LAB=str(clone)),check=True)
+            import time
+            (clone/'miro_choices.stats').write_text(f'pairs\njingli\t经理\t3\t0\t{int(time.time())}\t开发\n','utf8')
+            for phase in ('pair','pair-check'):
                 subprocess.run([sys.executable,'-B','-X','utf8',__file__,phase],
                                env=dict(os.environ,MIRO_LAB=str(clone)),check=True)
             schema=clone/'build/rime_ice.schema.yaml'

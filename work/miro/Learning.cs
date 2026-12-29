@@ -6,15 +6,16 @@ using System.Text.RegularExpressions;
 namespace Miro;
 
 public sealed partial class Manager {
-    internal record Choice(string code,string text,int accepted,int rejected,long updated);
+    internal record Choice(string code,string text,int accepted,int rejected,long updated,string? left=null);
     internal record LearningView(string version,string status,Choice[] rows,int skipped,bool hasData);
     const string ChoiceFile="miro_choices.stats";
-    static readonly Regex ChoicePattern=new(@"\A([a-z]{2,20})\t([\u4e00-\u9fff]{1,5})\t([0-9]{1,3})\t([0-9]{1,3})\t([0-9]{1,12})\z");
+    static readonly Regex ChoicePattern=new(@"\A([a-z]{1,24})\t([\u4e00-\u9fff]{1,5})\t([0-9]{1,3})\t([0-9]{1,3})\t([0-9]{1,12})(?:\t([\u4e00-\u9fff]{1,4}))?\z");
 
     static Choice? ParseChoice(string line){
         var m=ChoicePattern.Match(line);
         if(!m.Success)return null;
-        return new(m.Groups[1].Value,m.Groups[2].Value,int.Parse(m.Groups[3].Value),int.Parse(m.Groups[4].Value),long.Parse(m.Groups[5].Value));
+        if(m.Groups[6].Success?m.Groups[2].Length>4:m.Groups[1].Length is <2 or >20)return null;
+        return new(m.Groups[1].Value,m.Groups[2].Value,int.Parse(m.Groups[3].Value),int.Parse(m.Groups[4].Value),long.Parse(m.Groups[5].Value),m.Groups[6].Success?m.Groups[6].Value:null);
     }
     string ReadChoices(){
         var path=Safe(ChoiceFile);
@@ -26,7 +27,7 @@ public sealed partial class Manager {
     internal LearningView Learning(){
         var data=ReadChoices();
         var now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var list=new Dictionary<(string,string),Choice>();
+        var list=new Dictionary<(string,string,string?),Choice>();
         int skipped=0;
         using var reader=new StringReader(data);
         reader.ReadLine(); // The first line is the writer generation, not a choice.
@@ -34,7 +35,7 @@ public sealed partial class Manager {
             if(line.Length==0)continue;
             var item=ParseChoice(line);
             if(item==null||item.updated>now||now-item.updated>=15552000){skipped++;continue;}
-            list[(item.code,item.text)]=item;
+            list[(item.code,item.text,item.left)]=item;
         }
         string status="未启用";
         if(SmartNow&&Regex.IsMatch(File.ReadAllText(Schema),@"(?m)^\s+remember:\s+true\s*$"))
@@ -47,7 +48,7 @@ public sealed partial class Manager {
         try{return new FileStream(Safe(ChoiceFile+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
         catch(IOException ex){throw new InvalidOperationException("正在保存学习记录，请稍后刷新再操作。",ex);}
     }
-    void RemoveChoices(string version,string? code,string? text){
+    void RemoveChoices(string version,string? code,string? text,string? left=null){
         using var held=ChoicesLock();
         var data=ReadChoices();
         if(version!=Revision(data))throw new InvalidOperationException("记录有更新，请刷新后再操作。");
@@ -65,7 +66,7 @@ public sealed partial class Manager {
             input.ReadLine();
             while(input.ReadLine() is string line){
                 var choice=ParseChoice(line);
-                if(choice!=null&&choice.code==code&&choice.text==text){matched=true;continue;}
+                if(choice!=null&&choice.code==code&&choice.text==text&&choice.left==left){matched=true;continue;}
                 output.Append(line).Append('\n');
             }
             if(!matched)throw new InvalidOperationException("没有找到这条记录，请刷新。");
@@ -76,8 +77,8 @@ public sealed partial class Manager {
         File.Delete(Safe(ChoiceFile+".previous"));
         if(code==null)File.Delete(pending);
     }
-    internal string ForgetChoices(string version,string? code,string? text){
-        RemoveChoices(version,code,text);
+    internal string ForgetChoices(string version,string? code,string? text,string? left=null){
+        RemoveChoices(version,code,text,left);
         var msg=code==null?"已清除 Miro 学习记录。":"已忘记这条记录。";
         try{
             if(!Testing&&Ready)Deploy();
@@ -106,5 +107,17 @@ public sealed partial class Manager {
         if(Learning().version!=after.version)throw new Exception("Stale request changed choices");
         ForgetChoices(after.version,null,null);
         if(Learning().hasData||File.ReadAllLines(path).Length!=1)throw new Exception("Forget all failed");
+
+        Put(path,$"pairs\njingli\t经理\t3\t0\t{now}\njingli\t经理\t3\t0\t{now}\t开发\njingli\t经理\t4\t0\t{now}\t产品\njingli\t经理\t4\t0\t{now}\t超出四个字\nji\t辑\t3\t0\t{now}\t专\t额外\n");
+        var pairs=Learning();
+        if(pairs.rows.Length!=3||pairs.skipped!=2)throw new Exception("Pair keys collided");
+        ForgetChoices(pairs.version,"jingli","经理","开发");
+        var remaining=Learning();
+        if(remaining.rows.Length!=2||!remaining.rows.Any(x=>x.left=="产品")||!remaining.rows.Any(x=>x.left==null))throw new Exception("Wrong pair removed");
+        ForgetChoices(remaining.version,"jingli","经理");
+        remaining=Learning();
+        if(remaining.rows.Single().left!="产品")throw new Exception("Removed a matching pair with the base word");
+        ForgetChoices(remaining.version,null,null);
+        if(Learning().hasData||File.ReadAllLines(path).Length!=1)throw new Exception("Pairs survived clearing");
     }
 }

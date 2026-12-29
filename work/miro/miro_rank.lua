@@ -254,7 +254,7 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   -- a context rule or a confident exact homophone can still outrank them.
   local learned=source=='user_phrase' or source=='miro_favorite'
   local opening=not learned and prior=='' and env.openers[raw]
-  local topic,linked,habit,compound,review,alternative
+  local topic,linked,habit,compound,review,alternative,weight
   if prior~='' and #raw<=16 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
     topic=topics[raw] and preference(raw,prior,env,seen)
     local candidate=seen[recent]
@@ -269,7 +269,7 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
     end
     if not topic and not habit then
       local confirmed=ctx:get_property('miro_preceding')
-      compound,review,alternative=lattice.follow(env,raw,prior,confirmed,seen,first)
+      compound,review,alternative,weight=lattice.follow(env,raw,prior,confirmed,seen,first)
       if not compound then linked=continuation(env,raw,prior,first,seen,ctx) end
       if (not compound or compound==first.text) and not linked and not learned then
         linked=lattice.finish(env,raw,prior,confirmed,first)
@@ -281,6 +281,27 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
     end
   end
   local wanted=opening or (not learned and env.acronyms[raw]) or habit or topic or compound or linked
+  -- A low-frequency compound alone need not override a confirmed pair.
+  if env.learn and prior~='' and (not wanted or compound and weight and weight<3000) and
+     not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
+    local left=ctx:get_property('miro_left')
+    if left~='' and prior:sub(-#left)==left then
+      local paired=memory.preference(env,raw,left)
+      if paired then
+        local reading,parts=lattice.learnedReading(raw,paired,true)
+        if reading==raw then
+          -- Don't teach Rime a global preference just for accepting a pair.
+          local localChoice=Candidate('miro_habit',0,#raw,paired,'')
+          localChoice.preedit=parts:gsub('%.',' ')
+          for i,cand in ipairs(top) do
+            if cand.text==paired then table.remove(top,i) break end
+          end
+          table.insert(top,1,localChoice)
+          return false
+        end
+      end
+    end
+  end
   local preferred=not wanted and not env.acronyms[raw] and source~='miro_favorite' and memory.preference(env,raw)
   if preferred and ctx:get_property('miro_edit')=='' then
     local existing=seen[preferred]
@@ -566,7 +587,8 @@ function M.func(input,env)
   local retry=offset==0 and raw~='' and ctx:get_property('miro_retry')==raw
   local hints=prior~='' and ctx:get_property('miro_prefix') or ''
   if #raw<2 and hints:sub(1,2)=='0|' then hints='' end
-  if (not retry and hints=='' and #raw<4 and not env.acronyms[raw] and not env.openers[raw] and (#raw<2 or prior=='')) or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
+  local oneLetter=#raw==1 and prior~='' and raw:match('[aeo]') and memory.preference(env,raw,ctx:get_property('miro_left'))
+  if (not retry and not oneLetter and hints=='' and #raw<4 and not env.acronyms[raw] and not env.openers[raw] and (#raw<2 or prior=='')) or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
     for cand in distinct(input) do yield(cand) end
     return
   end

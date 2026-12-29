@@ -35,6 +35,7 @@ local function readings(ctx,prior,text,confirmed)
     value=value..code..':'..text..'|'
   end
   ctx:set_property('miro_preceding',value)
+  if value~='' then return code end
 end
 
 local function sentence(prior)
@@ -137,12 +138,20 @@ local function hintReading(hints,text)
   end
 end
 
-local function afterCommit(env,ctx,prior,text,spelling,quiet)
-  readings(ctx,prior,text,spelling)
-  if not env.predict then return end
-  env.pending,env.hints=predict(env,prior,text,quiet)
-  -- Match the service's UTF-8 tail. An intervening edit invalidates the hints.
-  env.anchor=env.hints and (prior..text):sub(-96):gsub("^[\128-\191]+","") or nil
+local function afterCommit(env,ctx,prior,text,spelling,quiet,manual)
+  local code=readings(ctx,prior,text,spelling)
+  if env.predict then env.pending,env.hints=predict(env,prior,text,quiet) end
+  -- The field text only validates adjacency. Both words come from our
+  -- actual commits, never from a substring of the host's input field.
+  local eligible=env.remember and manual~=nil and code
+  local anchor=(env.hints or eligible) and (prior..text):sub(-96):gsub("^[\128-\191]+","")
+  env.anchor=env.hints and anchor or nil
+  if eligible and env.pairAnchor==prior and lattice.learnedReading(code,text,true)==code then
+    local undo=memory.pair(ctx:get_property("miro_left"),code,text,manual)
+    if env.last then env.last.undoPair=undo end
+  end
+  env.pairAnchor=eligible and anchor or nil
+  if env.remember then ctx:set_property("miro_left",eligible and text or "") end
 end
 
 -- Hold a snapshot only during a local edit. A choice here is not a commit.
@@ -268,9 +277,13 @@ function M.init(env)
     if not allowed(context) then return end
     local text=context:get_commit_text()
     local prior=context:get_property("miro_previous") or ""
+    local confirmed=env.confirming or context:get_property('miro_mouse_select')=='1'
+    local segment=not context.composition:empty() and context.composition:back()
+    local manual
     if context.input=="~" then
+      if confirmed and segment then manual=segment.selected_index>0 end
       context:set_property("miro_next","")
-      afterCommit(env,context,prior,text,hintReading(menuHints,text),true)
+      afterCommit(env,context,prior,text,hintReading(menuHints,text),true,manual)
       return
     end
     if vote and env.remember and vote.raw==context.input and vote.text==text then
@@ -287,15 +300,15 @@ function M.init(env)
     if spelling then
       -- A selected completion supplies its full reading, not a typo vote.
       if env.remember then
+        if confirmed and segment and segment.start==0 then manual=segment.selected_index>0 end
         learnPair(env,prior,spelling,text,context.composition:back().selected_index>0,nil,reading)
       end
     elseif env.remember then
-      local segment=not context.composition:empty() and context.composition:back()
       if segment and segment.start==0 then
         local raw=context.input
-        local confirmed=env.confirming or context:get_property('miro_mouse_select')=='1'
         local cand=confirmed and context:get_selected_candidate()
         local whole=cand and cand.start==0 and cand._end==#raw and text==cand.text
+        if whole and not vote and not retry then manual=segment.selected_index>0 end
         local elapsed=rewrite and os.time()-rewrite.time
         if whole and rewrite and prior==rewrite.prior and elapsed>=0 and elapsed<=12 and
            lattice.retyped(rewrite.code,raw,cand) then
@@ -306,6 +319,7 @@ function M.init(env)
         local replaced=whole and retry and raw==retry.code and prior==retry.prior and
                        text~=retry.word and cand.type=='miro_retry'
         local counted
+        if replaced and retry.undoPair then retry.undoPair() end
         if replaced and retry.counted then memory.remember(raw,retry.word,false) end
         if whole and (cand.type=='miro_practice' or replaced) then
           counted=memory.remember(raw,text,true)
@@ -319,7 +333,7 @@ function M.init(env)
         end
       end
     end
-    afterCommit(env,context,prior,text,spelling,false)
+    afterCommit(env,context,prior,text,spelling,false,manual)
   end)
   env.focus=ctx.option_update_notifier:connect(function(context,name)
     if name=="miro_local_context" or name=="ascii_mode" or name=="traditionalization" then
@@ -330,9 +344,9 @@ function M.init(env)
         context:set_property('miro_recent','')
         local editing=env.edit
         env.edit,env.vote,env.rewrite=nil,nil,nil
-        env.last,env.retry=nil,nil
+        env.last,env.retry,env.pairAnchor=nil,nil,nil
         lattice.forget()
-        for _,property in ipairs({"miro_locked","miro_click","miro_edit","miro_surround","miro_previous","miro_preceding","miro_span","miro_pool","miro_best","miro_refresh","miro_retry","miro_erased","miro_counted"}) do
+        for _,property in ipairs({"miro_locked","miro_click","miro_edit","miro_surround","miro_previous","miro_preceding","miro_left","miro_span","miro_pool","miro_best","miro_refresh","miro_retry","miro_erased","miro_counted"}) do
           context:set_property(property,"")
         end
         if editing then context:clear() end
@@ -386,6 +400,7 @@ function M.fini(env)
   env.engine.context:set_property('miro_prefix','')
   env.engine.context:set_property('miro_recent','')
   env.engine.context:set_property('miro_preceding','')
+  env.engine.context:set_property('miro_left','')
   env.engine.context:set_property('miro_erased','')
   env.engine.context:set_property('miro_retry','')
   env.engine.context:set_property('miro_counted','')
@@ -397,16 +412,27 @@ function M.fini(env)
 end
 local moves={BackSpace=true,Delete=true,Left=true,Right=true,Up=true,Down=true,
              Home=true,End=true,Return=true,KP_Enter=true,Tab=true}
+local function shortcutEdit(name)
+  if not name:find("+",1,true) then return false end
+  local key=name:match("([^+]+)$")
+  return moves[key] or name=="Shift+Insert" or
+         name:find("Control+",1,true) and name:lower():match("%+[avxzy]$")
+end
 function M.func(key,env)
   local ctx=env.engine.context
   if key:release() then return 2 end
   lattice.begin()
   local k=key.keycode
-  if env.activePrior then
-    local name=key:repr()
-    if env.activePrior~=ctx:get_property('miro_previous') or not allowed(ctx) or
-       ctx:get_property('miro_click')~='' or name=='Left' or name=='Right' or
-       name=='Home' or name=='End' or name=='Delete' or name:match('^Control%+[vxzy]$') then
+  if env.pairAnchor or env.activePrior then
+    local name,prior=key:repr(),ctx:get_property('miro_previous')
+    local edited=ctx:get_property('miro_click')~='' or shortcutEdit(name)
+    local navigating=(name=='Up' or name=='Down') and ctx.input~='' and ctx.input~='~'
+    if env.pairAnchor and k~=0xff60 and (env.pairAnchor~=prior or edited or moves[name] and not navigating) then
+      env.pairAnchor=nil
+      ctx:set_property("miro_left","")
+    end
+    if env.activePrior and (env.activePrior~=prior or edited or not allowed(ctx) or name=='Left' or
+       name=='Right' or name=='Home' or name=='End' or name=='Delete') then
       env.activePrior=nil
       ctx:set_property('miro_prefix','')
     end
@@ -465,7 +491,7 @@ function M.func(key,env)
         env.last=nil
       end
     end
-    if moves[name] or name:match('^Control%+[vxzy]$') then
+    if moves[name] or shortcutEdit(name) then
       ctx.commit_history:clear()
       ctx:set_property('miro_previous','')
       ctx:set_property('miro_preceding','')
@@ -516,7 +542,7 @@ function M.func(key,env)
     if idx==num then
       local prior=ctx:get_property('miro_previous')
       env.engine:commit_text(option)
-      afterCommit(env,ctx,prior,option,hintReading(hints,option),true)
+      afterCommit(env,ctx,prior,option,hintReading(hints,option),true,idx>1)
       return 1
     end
   end

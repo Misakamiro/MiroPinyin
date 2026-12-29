@@ -91,7 +91,9 @@ require('node:fs').mkdirSync(output,{recursive:true});
       {text:'还要',code:'haiy',accepted:2,rejected:1,updated:1797704400},
       {text:'还有',code:'haiyou',accepted:1,rejected:2,updated:1797700800},
       {text:'灰原',code:'huiyuan',accepted:4,rejected:1,updated:1797610800},
-      {text:'提示一下',code:'tishiyixia',accepted:5,rejected:0,updated:1797602400}
+      {text:'提示一下',code:'tishiyixia',accepted:5,rejected:0,updated:1797602400},
+      {left:'帮我检查',text:'提示一下',code:'tishiyixia',accepted:3,rejected:0,updated:1797602400},
+      {left:'请问',text:'提示一下',code:'tishiyixia',accepted:4,rejected:0,updated:1797602400}
     ];
     window.forgetRequests=[];
     invoke=async (_,args)=>{
@@ -99,15 +101,15 @@ require('node:fs').mkdirSync(output,{recursive:true});
       if(args.action==='status')return structuredClone(state);
       if(!['forget-one','forget-all'].includes(args.action))throw Error('Unexpected request');
       const key=args.request.name;
-      window.forgetRequests.push([args.action,key.version,key.text,key.code]);
-      window.fixtureChoices=window.fixtureChoices.filter(x=>args.action==='forget-one'&&(x.text!==key.text||x.code!==key.code));
+      window.forgetRequests.push([args.action,key.version,key.text,key.code,key.left||'']);
+      window.fixtureChoices=window.fixtureChoices.filter(x=>args.action==='forget-one'&&(x.text!==key.text||x.code!==key.code||x.left!==key.left));
       return {message:'已更新'};
     };
   });
   await nav('学习记录');
   const search=page.getByRole('searchbox'),entries=page.locator('.learning tbody tr');
   await entries.first().waitFor();
-  assert.equal(await entries.count(),5);
+  assert.equal(await entries.count(),7);
   assert.match(await page.locator('nav .active').textContent(),/学习记录/);
   for(const width of [390,720,1030]){
     await page.setViewportSize({width,height:755});
@@ -121,9 +123,22 @@ require('node:fs').mkdirSync(output,{recursive:true});
   assert.equal(await page.evaluate(()=>window.forgetRequests.length),0);
   await forget.click();await page.locator('dialog button.primary').click();
   await page.getByText('操作完成',{exact:true}).waitFor();await page.locator('dialog button').first().click();
-  assert.deepEqual(await page.evaluate(()=>window.forgetRequests[0]),['forget-one','v1','还有','haiy']);
-  assert.equal(await entries.count(),4);
+  assert.deepEqual(await page.evaluate(()=>window.forgetRequests[0]),['forget-one','v1','还有','haiy','']);
+  assert.equal(await entries.count(),6);
   assert.equal(await page.getByRole('button',{name:'忘记 还要 haiy',exact:true}).count(),1);
+  await search.fill('帮我检查');assert.equal(await entries.count(),1);
+  assert.equal(await entries.locator('b').textContent(),'帮我检查 → 提示一下');
+  await search.fill('提示一下');assert.equal(await entries.count(),3);
+  await search.fill('TI SHI YI XIA');assert.equal(await entries.count(),3);
+  await search.fill('帮我检查提示一下');assert.equal(await entries.count(),1);
+  await search.fill('帮我检查 → 提示一下');assert.equal(await entries.count(),1);
+  await page.getByRole('button',{name:'忘记 帮我检查 → 提示一下 tishiyixia',exact:true}).click();
+  assert.match(await page.locator('dialog').textContent(),/帮我检查 → 提示一下/);
+  await page.locator('dialog button.primary').click();
+  await page.getByText('操作完成',{exact:true}).waitFor();await page.locator('dialog button').first().click();
+  assert.deepEqual(await page.evaluate(()=>window.forgetRequests[1]),['forget-one','v1','提示一下','tishiyixia','帮我检查']);
+  await search.fill('提示一下');
+  assert.deepEqual(await entries.locator('b').allTextContents(),['提示一下','请问 → 提示一下']);
   await search.fill('无匹配');assert.equal(await entries.count(),0);
   await page.getByRole('button',{name:'全部清除',exact:true}).click();
   await page.locator('dialog button.primary').click();

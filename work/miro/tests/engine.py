@@ -206,6 +206,14 @@ def main():
             assert items[0]==goal,(code,items)
             keypress(' ')
             assert commit()==goal
+        for code,goal in [('bangwoczshebei','帮我重置设备'),('bangwoczhuafei','帮我充值话费'),
+                          ('bangwohfxitong','帮我恢复系统'),('czshebei','重置设备')]:
+            items=enter(code)
+            assert goal in items,(code,items)
+            if code=='bangwoczshebei':
+                assert items[0]=='帮我操作设备',items
+            keypress(str(items.index(goal)+1))
+            assert commit()==goal
         print('PASS full syllables, multiple initials, competing readings and complete commits')
         return
     if '--recall' in sys.argv:

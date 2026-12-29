@@ -123,7 +123,8 @@ internal static class Desktop {
                 var selection=data["name"]!.AsObject();
                 message=manager.ForgetChoices(selection["version"]!.GetValue<string>(),
                     action=="forget-one"?selection["code"]!.GetValue<string>():null,
-                    action=="forget-one"?selection["text"]!.GetValue<string>():null);
+                    action=="forget-one"?selection["text"]!.GetValue<string>():null,
+                    action=="forget-one"?selection["left"]?.GetValue<string>():null);
                 break;
             case "forget":manager.ClearMiroChoices();message="已清除 Miro 纠错偏好，保留 Rime 学习词库和个人短语。";break;
             case "words":

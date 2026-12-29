@@ -1,9 +1,18 @@
 local M={}
 local records,epoch,dirty={},nil,0
-local confirmed={}
+local confirmed,pending={},{}
+local maxRecords=512
+local function scope(code,left)
+  return left and code..":"..left or code
+end
+local function shortHan(word)
+  if #word<3 or #word>12 or not utf8.len(word) then return false end
+  for _,cp in utf8.codes(word) do if cp<0x4e00 or cp>0x9fff then return false end end
+  return true
+end
 local path=rime_api.get_user_data_dir().."/miro_choices.stats"
 local function index(row)
-  local code,word=row[1],row[2]
+  local code,word=scope(row[1],row[6]),row[2]
   if row[3]-row[4]>=3 then
     confirmed[code]=confirmed[code] or {}
     confirmed[code][word]=row
@@ -12,13 +21,17 @@ local function index(row)
   end
 end
 local function load()
-  records,confirmed={},{}
+  records,confirmed,pending={},{},{}
   local file=io.open(path,"r")
   if not file then epoch="" return end
   epoch=file:read("*l") or ""
   for line in file:lines() do
-    local code,text,yes,no,stamp=line:match("^([a-z]+)\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)$")
-    if code and #code<=20 and #text<=15 then records[code..":"..text]={code,text,tonumber(yes),tonumber(no),tonumber(stamp)} end
+    local code,text,yes,no,stamp,tail=line:match("^([a-z]+)\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)(.*)$")
+    local left=tail and tail:match("^\t([^\t]+)$")
+    if code and (tail=="" and #code>=2 and #code<=20 and #text<=15 or
+       left and #code<=24 and shortHan(left) and shortHan(text)) then
+      records[scope(code,left)..":"..text]={code,text,tonumber(yes),tonumber(no),tonumber(stamp),left}
+    end
   end
   file:close()
   for _,entry in pairs(records) do index(entry) end
@@ -26,31 +39,82 @@ end
 local function allowed(ctx)
   return ctx:get_option("miro_local_context") and not ctx:get_option("ascii_mode") and not ctx:get_option("traditionalization")
 end
-local function remember(code,text,accepted)
-  if #code>20 or #code<2 or not code:match("^[a-z]+$") or #text<3 or #text>15 then return end
+local function remember(code,text,accepted,left,count)
+  if (left and #code>24 or not left and (#code>20 or #code<2)) or
+     not code:match("^[a-z]+$") or #text<3 or #text>15 then return end
   for _,cp in utf8.codes(text) do if cp<0x4e00 or cp>0x9fff then return end end
   local check=io.open(path,"r")
   local generation=""
   if check then generation=check:read("*l") or "" check:close() end
-  if generation~=epoch then dirty=0 load() end
+  if generation~=epoch then
+    dirty=0
+    load()
+    if left then return end
+  end
   local now=os.time()
-  local key=code..":"..text
-  local row=records[key] or {code,text,0,0,now}
+  local key=scope(code,left)..":"..text
+  local row=not count and records[key] or {code,text,0,0,now,left}
+  if left and not count then row={table.unpack(row)} end
   local halves=math.floor(math.max(0,now-row[5])/5184000)
   if halves>0 then
     row[3],row[4]=math.floor(row[3]/2^halves),math.floor(row[4]/2^halves)
   end
   if row[3]+row[4]>=32 then row[3],row[4]=math.floor(row[3]/2),math.floor(row[4]/2) end
   local column=accepted and 3 or 4
-  row[column]=row[column]+1
+  row[column]=row[column]+(count or 1)
   row[5]=now
   records[key]=row
   index(row)
   dirty=dirty+1
-  if dirty>=3 then M.flush() end
+  if dirty>=3 or count then M.flush() end
   return true
 end
 M.remember=remember
+
+-- Below the threshold keep only bounded votes in this process. An
+-- automatic first choice alone cannot create a persistent pair.
+function M.pair(left,code,text,manual)
+  if not shortHan(left) or not shortHan(text) then return end
+  local key=scope(code,left)..":"..text
+  local saved=records[key]
+  local count,previous,nextVote=1
+  if saved and os.time()-saved[5]<15552000 then
+    if not manual then return end
+    count=nil
+  else
+    saved=nil
+    for i,entry in ipairs(pending) do
+      if entry.key==key then
+        previous=table.remove(pending,i)
+        count=math.min(3,entry.count+1)
+        manual=manual or entry.manual
+        break
+      end
+    end
+  end
+  if not count or count==3 and manual then
+    if not remember(code,text,true,left,count) then return end
+    nextVote=records[key]
+  else
+    nextVote={key=key,count=count,manual=manual}
+    table.insert(pending,1,nextVote)
+    pending[maxRecords+1]=nil
+  end
+  -- The processor keeps this receipt only for a verified immediate
+  -- replacement. Do not undo a different session's later choice.
+  return function()
+    if nextVote and records[key]==nextVote then
+      records[key]=saved
+      if saved then index(saved) else confirmed[scope(code,left)][text]=nil end
+      dirty=dirty+1
+      M.flush()
+    else
+      if pending[1]~=nextVote then return end
+      table.remove(pending,1)
+    end
+    if previous then table.insert(pending,1,previous) pending[maxRecords+1]=nil end
+  end
+end
 function M.flush()
   if dirty==0 then return end
   local current=io.open(path,"r")
@@ -69,10 +133,11 @@ function M.flush()
   if epoch=="" then epoch=tostring(now) end
   file:write(epoch,"\n")
   for idx,entry in ipairs(sorted) do
-    if idx<=512 and now-entry[5]<15552000 then file:write(table.concat(entry,"\t"),"\n")
+    if idx<=maxRecords and now-entry[5]<15552000 then file:write(table.concat(entry,"\t"),"\n")
     else
-      records[entry[1]..":"..entry[2]]=nil
-      if confirmed[entry[1]] then confirmed[entry[1]][entry[2]]=nil end
+      local code=scope(entry[1],entry[6])
+      records[code..":"..entry[2]]=nil
+      if confirmed[code] then confirmed[code][entry[2]]=nil end
     end
   end
   if not file:close() then return end
@@ -111,8 +176,8 @@ function M.init(env)
     ctx:set_property('miro_counted',counted and '1' or '')
   end)
 end
-function M.preference(env,code)
-  local group=confirmed[code]
+function M.preference(env,code,left)
+  local group=confirmed[scope(code,left)]
   if not group or not env.learn or not allowed(env.engine.context) then return end
   local best,votes,now=nil,2,os.time()
   for word,entry in pairs(group) do

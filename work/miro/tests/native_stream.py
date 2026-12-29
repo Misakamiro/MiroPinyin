@@ -11,7 +11,7 @@ import tempfile
 from streams import SCENES, phrases
 
 
-def replay(binary, lab, probe, prompts, policy, notifications=False, selection='space', favorites=''):
+def replay(binary, lab, probe, prompts, policy, notifications=False, selection='space', favorites='', check_pairs=False):
     with tempfile.TemporaryDirectory(prefix='Miro-Test-service-') as folder:
         data, runtime = Path(folder)/'data', Path(folder)/'runtime'
         shutil.copytree(lab, data, ignore=shutil.ignore_patterns(
@@ -42,6 +42,11 @@ def replay(binary, lab, probe, prompts, policy, notifications=False, selection='
         result = subprocess.run(command, cwd=runtime, env=dict(os.environ,MIRO_STAGE_DATA=str(data)),
                                 input=('\n'.join(lines)+'\n').encode('utf8'),
                                 capture_output=True, timeout=240, check=True)
+        if check_pairs:
+            # The service has finalized and published the pending generation.
+            lines=(data/'miro_choices.stats').read_text('utf8').splitlines()[1:]
+            saved=[r for line in lines if len(r:=line.split('\t'))==6 and r[5]=='专' and r[:2]==['ji','辑']]
+            assert len(saved)==1 and saved[0][2:4]==['3','0'],saved
         records = result.stdout.decode('utf8').splitlines()
         assert records[0] == f'loaded\t{int(active)}\t{int(active and not missing)}',records[:1]
         assert records[-1].startswith('peak\t')
@@ -106,7 +111,7 @@ if __name__ == '__main__':
                   'zhaozhemchongzhixiaqu:照这么重置下去','zhaozhemchongzhixiaqu:照这么充值下去',
                   'zhaozhmchongzhixiaqu:照这么重置下去','zhaozhemchongzxq:照这么重置下去',
                   'zhaozhem:照这么 chongzhixiaqu:重置下去','yue:余额 zhaozhemchongzhixiaqu:照这么充值下去',
-                  'zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',
+                  'zhuan:专 ji:辑 .zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',
                   'xitong:系统 huifu:恢复 !!huifu:回复 .xitong:系统 huifu:回复',
                   'xitong:系统 huifu:恢复',
                   'jiudian:酒店 fangfei:房费 dyoqian<<<<<<uoqian:多钱 .jiudian:酒店 fangfei:房费 dyoqian:多钱',
@@ -118,7 +123,8 @@ if __name__ == '__main__':
                  'pinyin:拼音 shuru:输入法','toruu:投入','jijuffazhan:集聚发展',
                  'zhaozhemchongzhixiaqu:照这么重置下去']
     favorites='潾\tlin\t10\n' if args.mode=='choices' else ''
-    report=replay(binary,lab,args.probe.resolve(),prompts,args.model,args.mode=='notifications',args.selection,favorites)
+    report=replay(binary,lab,args.probe.resolve(),prompts,args.model,args.mode=='notifications',args.selection,favorites,
+                  check_pairs=args.mode=='choices' and args.selection!='space')
     print(args.mode,report['stats'])
     if args.mode=='choices':
         # The model may legitimately skip a busy key. Regardless of the

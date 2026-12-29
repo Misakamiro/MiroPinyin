@@ -241,7 +241,7 @@ function M.follow(env,raw,prior,confirmed,seen,first)
             local cp=utf8.len(previous)==1 and utf8.codepoint(previous)
             review=cp and cp>=0x3400 and cp<=0x9fff
           end
-          return best,review
+          return best,review,nil,score
         end
         if not alternative and #left>=6 and #best==3 and score>=100 and syllables[raw] then
           alternative=best
@@ -399,14 +399,14 @@ end
 -- The persisted record has only the typed code and the chosen word.
 -- Check a bounded number of dictionary readings before restoring a word
 -- that is no longer on the page. Never invent a reading for a name.
-function M.learnedReading(raw,word)
-  if #raw>16 or #word>12 or #word%3~=0 or word:find('[%z\1-\127]') then return end
+function M.learnedReading(raw,word,exactOnly)
+  if #raw>(exactOnly and 24 or 16) or #word>12 or #word%3~=0 or word:find('[%z\1-\127]') then return end
   local remaining,found,ambiguous=32
   local function match(at,key)
     if at>#word then
       remaining=remaining-1
       if key==raw then return key end
-      if distance(raw,key) then
+      if not exactOnly and distance(raw,key) then
         if found and key~=found then ambiguous=true end
         found=key
       end
@@ -1025,15 +1025,54 @@ local function fragment(env,parts,at)
   end
 end
 
+-- Check consecutive initials against an explicitly typed neighbouring
+-- word before merging e.g. z + hua into zhua. An ambiguous cue cannot win.
+local function topicEnding(env,raw,topics)
+  local at=env.graph[#raw].broken
+  if not at or at<2 or not env.graph[at-2].valid or #raw-at<3 or #raw-at>12 then return end
+  local a,b=raw:sub(at-1,at-1),raw:sub(at,at)
+  local tail=raw:sub(at+1)
+  local matched,display
+  for key,options in pairs(topics) do
+    if key:sub(1,1)==a and key:find(b,2,true) then
+      for word,cues in pairs(options) do
+        local _,reading=M.learnedReading(key,word,true)
+        if reading and reading:match("^"..a.."[a-z]*%."..b.."[a-z]*$") then
+          for cue in cues:gmatch("%S+") do
+            local _,parts=M.learnedReading(tail,cue,true)
+            if parts then
+              if matched then return end
+              matched,display=word..cue,a.." "..b.." "..parts
+            end
+          end
+        end
+      end
+    end
+  end
+  if not matched then return end
+  if at>2 then
+    local prefix=raw:sub(1,at-2)
+    local ok,left=pcall(translate,env,prefix)
+    if not ok or not left then return end
+    local _,parts=M.learnedReading(prefix,left,true)
+    if not parts then return end
+    matched,display=left..matched,parts.." "..display
+  end
+  return matched,(display:gsub("%."," "))
+end
+
 function M.mixed(env,raw,first,topics)
   if not env.offsets or env.unsupported or not env.graph then return end
   local state=env.graph[#raw]
   local kind=first:get_genuine().type
-  if not state or first._end~=#raw or kind~="sentence" and kind~="user_phrase" then return end
-  if state.valid and #raw<14 then return end
+  if not state or first._end~=#raw or kind~="sentence" and kind~="user_phrase" and kind~="phrase" then return end
+  if (state.valid and #raw<14) or (kind=="phrase" and not state.broken) then return end
   local parts,short,multiple=mixedParts(env.graph,#raw)
   if not parts then return end
   state.longMixed=short>0 and #parts>=5 and #raw>=10 and state.broken~=nil
+  local matched,display=topicEnding(env,raw,topics)
+  if matched then return {matched},{},display,kind=="sentence" and #first.text>#matched end
+  if kind=="phrase" then return end
   local spelling,letters,original={},{},{}
   local split=#first.text>#parts*3
   if not split and not state.broken and not state.valid then return end

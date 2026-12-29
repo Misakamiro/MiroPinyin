@@ -20,22 +20,23 @@ function learning(){
       if(!root.isConnected)return;
       mode.textContent=snapshot.status;
       clear.disabled=!snapshot.hasData;search.disabled=false;
-      info.textContent='仅显示 Miro 已保存的偏好。计数会随时间减少，最近的选择可能还没保存。'+(snapshot.skipped?' 已略过 '+snapshot.skipped+' 条过期或无效记录。':'');
+      info.textContent='搭配显示为「前词 → 后词」，下方是后词的拼音。计数会随时间减少，最近的选择可能还没保存。'+(snapshot.skipped?' 已略过 '+snapshot.skipped+' 条过期或无效记录。':'');
       render();
     }catch(e){mode.textContent='无法读取学习记录';info.textContent=String(e)}
     finally{refresh.disabled=false}
   }
+  function termName(entry){return entry.left?entry.left+' → '+entry.text:entry.text}
   function remove(entry){
-    const label=entry?'忘记「'+entry.text+' · '+entry.code+'」？':'清除全部学习记录？';
-    const scope=entry?'只删除这一组拼音和词语的偏好。':'所有 Miro 选词和拒绝记录都会被删除，包括搜索结果以外的记录。';
+    const label=entry?'忘记「'+termName(entry)+' · '+entry.code+'」？':'清除全部学习记录？';
+    const scope=entry?(entry.left?'只删除这个搭配，保留其他同音词和搭配。':'只删除这一组拼音和词语的偏好。'):'所有 Miro 选词和搭配记录都会被删除，包括搜索结果以外的记录。';
     const selection={version:snapshot.version};
-    if(entry)Object.assign(selection,{code:entry.code,text:entry.text});
-    message(label,scope+'将重新加载输入法，保留个人短语和小狼毫自身的学习词库。',()=>execute(entry?'forget-one':'forget-all',selection));
+    if(entry)Object.assign(selection,{code:entry.code,text:entry.text,left:entry.left});
+    message(label,scope+'将重新加载输入法，保留个人短语和 Rime 词频。',()=>execute(entry?'forget-one':'forget-all',selection));
     dialog.querySelector('.primary').textContent=entry?'忘记':'全部清除';
   }
   function render(){
-    const q=search.value.trim().toLowerCase().replace(/[\s']/g,'');
-    const rows=snapshot.rows.filter(x=>x.text.includes(q)||x.code.includes(q));
+    const q=search.value.trim().toLowerCase().replace(/[\s'→]/g,'');
+    const rows=snapshot.rows.filter(x=>((x.left||'')+x.text).includes(q)||x.code.includes(q));
     total.textContent=(q?'找到 '+rows.length+' 条 · ':'')+'共 '+snapshot.rows.length+' 条';
     result.replaceChildren();
     if(!rows.length){add('p',q?'没有匹配的词语或拼音。':'暂无已保存的学习记录。',result).className='learn-empty';return}
@@ -45,11 +46,11 @@ function learning(){
     const body=table.createTBody();
     for(const x of rows){
       const tr=body.insertRow(),term=tr.insertCell();
-      add('b',x.text,term);add('small',x.code,term);
+      add('b',termName(x),term);add('small',x.code,term);
       tr.insertCell().textContent=x.accepted;tr.insertCell().textContent=x.rejected;
       tr.insertCell().textContent=date.format(new Date(x.updated*1000));
       const forget=btn(tr.insertCell(),'忘记',()=>remove(x));
-      forget.setAttribute('aria-label','忘记 '+x.text+' '+x.code);
+      forget.setAttribute('aria-label','忘记 '+termName(x)+' '+x.code);
     }
   }
   search.oninput=render;loadRows();
