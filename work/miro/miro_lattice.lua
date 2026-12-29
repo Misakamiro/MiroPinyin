@@ -185,20 +185,20 @@ end
 -- The next character can start a longer word. Use only the frequent
 -- rows in a bucket already read for this spelling, with exact syllable
 -- boundaries on both sides of the confirmed text.
-local function continuationHead(block,code,left,raw)
+local function continuationHead(block,code,left,raw,width)
   local needle="\n"..code..raw
-  local start=#code+#left/3+1
+  local start=#code+#left//3+1
+  local stop=start+#raw+width-2
   local pos,weights=1,nil
   for i=1,20 do
     local _,at=block:find(needle,pos,true)
     if not at then break end
     pos=at+1
     local word,n,reading=block:match("^[a-z]*:([^:\n]+):(%d+):([a-z ]+)\n",pos)
-    if word and word:sub(1,#left)==left and #word>=#left+3 and
-       reading:sub(start-1,start-1)==" " and reading:sub(start,start+#raw-1)==raw and
-       (#reading==start+#raw-1 or reading:sub(start+#raw,start+#raw)==" ") and
-       reading:sub(1,start-2):gsub(" ","")==code then
-      local char=word:sub(#left+1,#left+3)
+    if word and word:sub(1,#left)==left and #word>=#left+3*width and
+       reading:sub(start-1,start-1)==" " and (#reading==stop or reading:sub(stop+1,stop+1)==" ") and
+       reading:sub(start,stop):gsub(" ","")==raw and reading:sub(1,start-2):gsub(" ","")==code then
+      local char=word:sub(#left+1,#left+3*width)
       weights=weights or {}
       weights[char]=math.max(weights[char] or 0,tonumber(n))
     end
@@ -214,18 +214,21 @@ local function continuationHead(block,code,left,raw)
   return best,weights
 end
 
-function M.recall(env,raw,prior,confirmed)
-  if not env.offsets or not syllables[raw] then return end
+function M.recall(env,raw,prior,confirmed,width)
+  width=width or 1
+  if not env.offsets or (width==1 and not syllables[raw]) then return end
   for code,left in confirmed:gmatch("([a-z]+):([^|]+)|") do
-    if prior:sub(-#left)==left and mayContinue(env,left..raw) then
+    if prior:sub(-#left)==left and (width==1 and mayContinue(env,left..raw) or
+       width>1 and #left>=6 and hasPrefix(env,code..raw)) then
       local key=code..raw
       local block=env.cache[bin(key,false)]
       if not block and env.short and env.exact[key] and hasPrefix(env,key) then block=bucket(env,key,false) end
       if block then
-        local char,weights=continuationHead(block,code,left,raw)
+        local char,weights=continuationHead(block,code,left,raw,width)
+        if char and width>1 then return char,weights,left end
         if char then
           local sounds=readings[char:sub(1,2)]
-          if sounds and sounds:find(char..raw.." ",1,true) then return char,weights end
+          if sounds and sounds:find(char..raw.." ",1,true) then return char,weights,left end
           return
         end
       end
@@ -670,18 +673,32 @@ local function unmarked(env,raw)
   if not file then return end
   local best,alternate,spelling,score,tied=nil,nil,nil,math.huge,false
   for size=math.max(5,#raw-1),math.min(36,#raw+1) do
+    -- One edit (even a swap) leaves at least one of the indexed ends
+    -- intact. Skip collisions before decoding any rows or allocating words.
+    local half=math.min(6,(size-1)//2)
     for side=0,1 do
       local start,stop=recoveryRange(env,raw,size,side)
       if stop>start and stop-start<=65536 and file:seek('set',start) then
         local block=file:read(stop-start) or ''
-        for key,word in block:gmatch('([a-z]+):([^\n]+)\n') do
-          if #key==size then
+        local anchor=side==0 and raw:sub(1,half) or raw:sub(-half)..':'
+        local pos=1
+        while true do
+          local at=block:find(anchor,pos,true)
+          if not at then break end
+          pos=at+1
+          local first=side==0 and at or at+half-size
+          local last=first+size
+          if (first==1 or first>1 and block:byte(first-1)==10) and block:byte(last)==58 then
+            local key=block:sub(first,last-1)
             local cost=distance(raw,key)
-            if cost and cost<score then
-              best,alternate,spelling,score,tied=word,nil,key,cost,false
-            elseif cost==score then
-              if spelling~=key then tied=true
-              elseif word~=best and not alternate then alternate=word end
+            if cost and cost<=score then
+              local word=block:match('^([^\n]+)\n',last+1)
+              if word then
+                if cost<score then
+                  best,alternate,spelling,score,tied=word,nil,key,cost,false
+                elseif spelling~=key then tied=true
+                elseif word~=best and not alternate then alternate=word end
+              end
             end
           end
         end

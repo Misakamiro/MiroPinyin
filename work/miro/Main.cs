@@ -306,12 +306,28 @@ static class Program {
                     if(smartPatch["engine/translators/@before 1"]?.ToString()!="lua_translator@*miro"||
                        smartPatch["engine/translators/+"]!.AsArray().Any(x=>x?.ToString()=="lua_translator@*miro")||
                        !smartPatch.Any(x=>x.Value?.ToString()=="lua_translator@*miro_gc"))throw new Exception("personal translator order");
+                    var preview=smartPatch.Single(x=>x.Value?.ToString()==Manager.WordPreview).Key;
+                    var customized=smartPatch.DeepClone().AsObject();
+                    customized[preview]="lua_filter@*custom_order";
+                    test.ConfigureTranslators(customized,true,stockPreview:true);
+                    if(customized[preview]?.ToString()!="lua_filter@*custom_order")throw new Exception("Custom filter replaced");
+                    customized=smartPatch.DeepClone().AsObject();
+                    customized["long_word_filter/count"]=3;
+                    test.ConfigureTranslators(customized,true,stockPreview:true);
+                    if(customized.ContainsKey(preview))throw new Exception("Custom long-word settings replaced");
                     smartPatch[patterns]!.AsArray().Add("^custom$");
                     test.ConfigureTranslators(smartPatch,false);
                     if(smartPatch[patterns]?.AsArray().Single()?.ToString()!="^custom$")throw new Exception("User rule removed");
+                    var localFilter=Path.Combine(test.Root,"lua","long_word_filter.lua");
+                    var originalFilter=File.ReadAllBytes(localFilter);
+                    File.AppendAllText(localFilter,"\n-- custom filter\n");
+                    test.Apply(opt).GetAwaiter().GetResult();
+                    if(Manager.ReadPatch(Path.Combine(test.Root,"rime_ice.custom.yaml")).ContainsKey(preview)||
+                       !File.ReadAllText(localFilter).EndsWith("-- custom filter\n"))throw new Exception("Local filter changed");
+                    File.WriteAllBytes(localFilter,originalFilter);
                     opt.Smart=false;test.Apply(opt).GetAwaiter().GetResult();
                     var light=File.ReadAllText(Path.Combine(test.Root,"rime_ice.custom.yaml"));
-                    if(light.Contains("miro_rank")||light.Contains("miro_next")||light.Contains(patterns))throw new Exception("light mode");
+                    if(light.Contains("miro_rank")||light.Contains("miro_next")||light.Contains(Manager.WordPreview)||light.Contains(patterns))throw new Exception("light mode");
                     opt.Smart=true;test.Apply(opt).GetAwaiter().GetResult();
                 }
                 File.WriteAllText(Path.Combine(Environment.CurrentDirectory,"sandbox.txt"),dir);

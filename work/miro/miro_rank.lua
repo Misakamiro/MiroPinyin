@@ -448,7 +448,7 @@ end
 local function comparable(raw,cand,width)
   if #cand.text~=width or cand.start~=0 or cand._end~=#raw then return false end
   local kind=cand:get_genuine().type
-  return kind=='phrase' or kind=='user_phrase' or kind=='miro_favorite' or kind=='miro_habit'
+  return kind=='phrase' or kind=='user_phrase' or kind=='miro_favorite' or kind=='miro_habit' or kind=='miro_recall'
 end
 
 -- A replacement is a tentative preference. Keep it out of Rime's user
@@ -540,29 +540,82 @@ local function offerPrefix(top,raw,hints,protected,state)
   end
 end
 
--- Fill at most the last slot on the first page. Only consume the
--- iterator up to that page, and keep personal or competing entries.
-local function recall(top,env,raw,prior,confirmed,nextItem)
+-- A location query can anticipate a noun. Only use a complete first
+-- syllable; never supply the unseen remainder of the word.
+local places={jing={'jingdian','景点'},jiu={'jiudian','酒店'},
+  can={'canguan','餐馆'},gong={'gongyuan','公园'}}
+local questions={['有哪些']=true,['有什么']=true,['有啥']=true,['都有什么']=true,['都有哪些']=true}
+local function initialCue(env,raw,prior,hints)
+  local place=places[raw]
+  if place then
+    for cue in ('附近 周边 周围'):gmatch('%S+') do
+      local tail=prior:match(cue..'([^%z\1-\127]*)$')
+      if tail and (questions[tail] or tail=='' or tail=='的') and
+         lattice.contains(env,place[1],place[2]) then
+        return place[2]:sub(1,3),questions[tail] and 2 or 0
+      end
+    end
+  end
+  local head,signal
+  for mark,reading,word in hints:gmatch('([!+]?)([a-z.]+):([^|]+)|') do
+    if #word>=6 and reading:match('^([a-z]+)%.')==raw then
+      local char=word:sub(1,3)
+      if head and head~=char then return end
+      head=char
+      if mark~='+' then signal=1 end
+    end
+  end
+  return head,signal
+end
+
+-- Fill at most one slot. Keep the first three entries, personal choices
+-- and competing continuations. Only inspect the first page.
+local function recall(top,env,raw,prior,confirmed,nextItem,hints)
   local page=math.min(9,env.engine.schema.page_size or 7)
-  if page<4 then return end
-  local char,supported=lattice.recall(env,raw,prior,confirmed)
+  if page<4 or not top[1] then return end
+  local char,supported,left=lattice.recall(env,raw,prior,confirmed)
+  local hint,signal
+  if #prior>=6 and confirmed~='' and (hints~='' or places[raw]) then
+    local suffix=confirmed:match(':([^|]+)|$')
+    if suffix and prior:sub(-#suffix)==suffix then hint,signal=initialCue(env,raw,prior,hints) end
+  end
+  if not hint and char and #left>=6 and supported[char]>=3000 then
+    local links=env.pairs[left:sub(-3)]
+    local term=links and links:match('|'..left..'=([^ |]+)')
+    if term and #term>3 and term:sub(1,3)==char then hint,signal=char,1 end
+  end
+  local nominate=char and #prior>=6 and (#left>=6 or supported[char]>=120000)
+  local strong
+  if hint and (not char or char==hint or signal==2) and lattice.contains(env,raw,hint) then
+    strong=signal==2 or signal==1 and char==hint and #left>=6 and supported[hint]>=3000
+    char,supported,nominate=hint,supported or {},signal~=0
+  end
   if not char then return end
+  if strong and signal~=2 and ("的是了有过也和与或都而"):find(top[1].text,1,true) then strong=false end
   local seen={}
   for i=1,page do
     if not top[i] and nextItem then top[i]=nextItem() end
     local item=top[i]
-    if not item or item.text==char or seen[item.text] then return end
+    if not item or seen[item.text] then return end
+    if item.text==char then return char,nominate,strong,i end
     seen[item.text]=true
   end
-  local last=top[page]
-  local kind=last:get_genuine().type
-  if supported[last.text] or (kind~='phrase' and kind~='sentence' and kind~='completion') then return end
-  -- A shorter overlap may have its own continuations (那你 + 知 → 你知道).
-  local links=env.pairs[last.text]
-  if links and links:find('|'..prior:sub(-3)..last.text..'=',1,true) then return end
+  local pos=page
+  while pos>=4 do
+    local last=top[pos]
+    local kind=last:get_genuine().type
+    local links=env.pairs[last.text]
+    if not supported[last.text] and (kind=='phrase' or kind=='sentence' or kind=='completion') and
+       not (links and links:find('|'..prior:sub(-3)..last.text..'=',1,true)) then break end
+    if not strong and not (nominate and hint==char and (supported[char] or 0)>=3000) then return end
+    pos=pos-1
+  end
+  if pos<4 then return end
+  if pos<page then table.insert(top,page,table.remove(top,pos)) end
   local extra=Candidate('miro_recall',0,#raw,char,'')
   extra.preedit=raw
   table.insert(top,page,extra)
+  return char,nominate,strong,page
 end
 
 -- A verified correction may already exist as a translation of just the
@@ -865,6 +918,7 @@ function M.func(input,env)
   local function flush()
     local initial=top[1]
     local protected,alternative
+    local review,partner,originalThird
     if offset==0 then
       protected,alternative=rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
     end
@@ -874,29 +928,12 @@ function M.func(input,env)
        ctx:get_option("miro_neural") and ctx:get_property("miro_edit")=="" then
       local a,b,c=top[1],top[2],top[3]
       local width=#a.text
-      if width<=9 and a.text~=b.text and comparable(raw,a,width) and comparable(raw,b,width) and
-         lattice.contains(env,raw,a.text) and lattice.contains(env,raw,b.text) then
-        local thirdIndex=3
-        -- A weak compound may nominate one visible homophone for the
-        -- third score. Leave the page untouched until a winner is known.
-        if width==3 and alternative and alternative~=a.text and alternative~=b.text and
-           c and c.text~=alternative then
-          local page=math.min(9,env.engine.schema.page_size or 7)
-          if #top<limit then page=math.min(page,#top) end
-          for i=4,page do
-            if not top[i] then top[i]=nextItem() end
-            local candidate=top[i]
-            if not candidate then break end
-            if candidate.text==alternative and comparable(raw,candidate,width) and
-               lattice.contains(env,raw,alternative) then
-              c,thirdIndex=candidate,i
-              break
-            end
-          end
+      if (width==3 or width==6 or width==9) and comparable(raw,a,width) and lattice.contains(env,raw,a.text) then
+        review=a
+        if a.text~=b.text and comparable(raw,b,width) and lattice.contains(env,raw,b.text) then
+          partner=b
+          if width==3 then originalThird=c end
         end
-        local third=thirdIndex>3 or (width==3 and c and c.text~=a.text and c.text~=b.text and
-                    comparable(raw,c,width) and lattice.contains(env,raw,c.text))
-        comparePool(ctx,raw,top,2,third and thirdIndex)
       end
     end
     if ctx:get_property('miro_edit')=='' then
@@ -939,12 +976,13 @@ function M.func(input,env)
     end
     -- Keep verified spelling repairs and manual selections ahead of an
     -- alternative reading of a consonant as an intentional initial.
-    if initial and top[1]==initial and offset==0 and #raw>=8 and #raw<=48 and not explicit and
+    if initial and top[1]==initial and offset==0 and #raw>=8 and not explicit and
        not retry and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
-      if mixed(top,env,raw,prior) then ctx:set_property("miro_span","") end
-      -- A generated sentence accepted with Space must not become a
-      -- permanent expansion of ambiguous initials. Leave real words alone.
-      if state and state.longMixed and top[1]==initial and initial._end==#raw and
+      if #raw<=48 and mixed(top,env,raw,prior) then ctx:set_property("miro_span","") end
+      -- Avoid storing a generated sentence as one user phrase. Keep
+      -- lookups, existing phrases and the short-word learning path intact.
+      local full=state and state.valid and #raw>=16 and utf8.len(initial.text)>=7
+      if state and (state.longMixed or full) and top[1]==initial and initial._end==#raw and
          #initial.text>12 and initial:get_genuine().type=='sentence' then
         top[1]=Candidate('miro_context',0,#raw,initial.text,initial.comment)
         top[1].preedit=initial.preedit
@@ -952,7 +990,42 @@ function M.func(input,env)
     end
     if #raw>=2 and #raw<=6 and prior~='' and not retry and not env.acronyms[raw] and
        ctx:get_property('miro_edit')=='' then
-      recall(top,env,raw,prior,ctx:get_property('miro_preceding'),#top>=limit and nextItem)
+      local char,nominate,strong,pos=recall(top,env,raw,prior,ctx:get_property('miro_preceding'),#top>=limit and nextItem,hints)
+      if strong and not protected and not explicit and comparable(raw,top[1],3) and comparable(raw,top[pos],3) then
+        review=nil
+        if pos>1 then
+          local selected=table.remove(top,pos)
+          local chosen=Candidate('miro_context',0,#raw,char,'')
+          chosen.preedit=selected.preedit
+          table.insert(top,1,chosen)
+        end
+      elseif nominate then alternative=alternative or char end
+    end
+    -- A prediction can insert a word between the original homophones.
+    -- Only request the final visible alternatives, without changing the
+    -- menu until the scorer returns a matching result.
+    if review and review==top[1] then
+      local width=#review.text
+      if width>3 then
+        alternative=lattice.recall(env,raw,prior,ctx:get_property('miro_preceding'),width//3)
+      end
+      if alternative==review.text or partner and alternative==partner.text then alternative=nil end
+      local page=math.min(9,env.engine.schema.page_size or 7)
+      local second,third
+      for i=2,page do
+        if not top[i] and alternative and #top>=limit then top[i]=nextItem() end
+        local item=top[i]
+        if not item then break end
+        if item==partner then second=i
+        elseif (item==originalThird or item.text==alternative) and item.text~=review.text and
+               (not partner or item.text~=partner.text) and comparable(raw,item,width) and
+               lattice.contains(env,raw,item.text) then
+          if width==3 and second then third=i else second=i end
+          if item.text==alternative then break end
+        end
+        if not alternative and (width>3 or i>=4) then break end
+      end
+      if second then comparePool(ctx,raw,top,second,third) end
     end
     if env.short and not retry and offset==0 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
       offerRepairs(top,env,raw,state,initial,protected,explicit and recent,#top>=limit and nextItem,prior)

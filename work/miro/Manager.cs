@@ -310,7 +310,18 @@ public sealed partial class Manager {
                 if(cfg[hook]?.ToString()==predictor)cfg.Remove(hook);
                 cfg["miro/remember"]=o.Smart&&o.Remember;
                 cfg["miro/predict"]=o.Smart&&o.Predict;
-                ConfigureTranslators(cfg,o.Smart,files.GetValueOrDefault("rime_ice.schema.yaml"));
+                // Wrap only the bundled filter in its original schema. Leave
+                // customized scripts and user-defined filter orders alone.
+                bool stockPreview=false;
+                if(o.Smart&&filters.All(x=>x?.ToString()==ranker)){
+                    var manifest=JsonSerializer.Deserialize<Dictionary<string,string>>(Text(z,"original.json"))!;
+                    bool Original(string name){
+                        var file=files.GetValueOrDefault(name)??Safe(name);
+                        return File.Exists(file)&&Hash(file).Equals(manifest[name],StringComparison.OrdinalIgnoreCase);
+                    }
+                    stockPreview=Original("rime_ice.schema.yaml")&&Original("lua/long_word_filter.lua");
+                }
+                ConfigureTranslators(cfg,o.Smart,files.GetValueOrDefault("rime_ice.schema.yaml"),stockPreview);
                 if(o.Smart){
                     cfg["miro/neural"]??=true;
                     if(cfg.ContainsKey(hook))throw new InvalidDataException("现有按键处理器占用了智能输入位置。请保留原配置，改用轻量模式，或在配置编辑器中调整处理顺序。");
@@ -323,6 +334,8 @@ public sealed partial class Manager {
                     edits["lua/miro_assist.lua"]=Text(z,"lua/miro_assist.lua");
                     edits["lua/miro_lattice.lua"]=Text(z,"lua/miro_lattice.lua");
                     edits["lua/miro_gc.lua"]=Text(z,"lua/miro_gc.lua");
+                    if(cfg.Any(x=>x.Value?.ToString()==WordPreview))
+                        edits["lua/miro_long_word.lua"]=Text(z,"lua/miro_long_word.lua");
                     edits["lua/miro_memory.lua"]=Text(z,"lua/miro_memory.lua");
                     edits["miro_rank.tsv"]=string.Join("\n",Text(z,"miro_rank.tsv").Split('\n').Where(row=>row.Contains('\t')&&o.Groups.Contains(row.Split('\t')[0])).Select(row=>row[(row.IndexOf('\t')+1)..]));
                     filters.Add(ranker);

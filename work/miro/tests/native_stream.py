@@ -100,7 +100,8 @@ if __name__ == '__main__':
         corpus=Path(__file__).resolve().parents[3]/'dist/miro15-models/holdout.json'
         prompts=phrases(lab,corpus) if args.mode=='phrases' else phrases(lab,corpus,120,520)
     elif args.mode=='choices':
-        verified=['dianji:点击 jineu:进入','peichang:赔偿 jineu:金额','zhengquan:证券 tiuzi:投资',
+        verified=['fujin:附近 you:有 naxie:哪些 jing:景','zhoubian:周边 you:有 shenme:什么 jing:景',
+                  'dianji:点击 jineu:进入','peichang:赔偿 jineu:金额','zhengquan:证券 tiuzi:投资',
                   'shebei:设备 chonghzi:重置','huafei:话费 chognzhi:充值',
                   'xitong:系统 huiffu:恢复','xiaoxi:消息 huiffu:回复','zaocan:早餐 doujiiang:豆浆',
                   'tufa:突发 shijain:事件','zhufangbtuie:住房补贴','fnayingdui:反应堆','xijuipan:喜剧片',
@@ -123,7 +124,10 @@ if __name__ == '__main__':
                   'cangaunde:餐馆的','danhuama:电话吗','biyexiaoypu:毕业校友',
                   'jishuzhaii:技术债','liubinjjie:柳斌杰','gongxueyyi:工学椅',
                   'dizhi:地址 .dizhii:地址','zhineng:智能 .zhinwng:智能','quwi:区位',
-                  'yizuo:一座 wnagfu:王府','shangpin:商品 goongji:供给',*verified,
+                  'yizuo:一座 wnagfu:王府','shangpin:商品 goongji:供给',
+                  'fujin:附近 jing:景','duochang:多长 shi:时','zuijia:最佳 dao:导',
+                  'lianxi:联系 dian:电','gongsi:公司 ye:也','qing:请 zunzhao:遵照 zhi:执',
+                  'wangluo:网络 anquan:安全 guan:管',*verified,
                   'zhuan:专 ji:辑 .zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',
                   'xitong:系统 huifu:恢复 !!huifu:回复 .xitong:系统 huifu:回复',
                   'xitong:系统 huifu:恢复',
@@ -152,7 +156,8 @@ if __name__ == '__main__':
             assert repeated[-1]['items'][0]==repeated[-1]['actual']=='辑',repeated
             for seq in report['scenes'][-5:-1]:
                 assert seq[-1]['items'][0]==seq[-1]['actual']==seq[-1]['goal'],seq
-            assert report['stats']['complete']==len(prompts),report['scenes']
+            assert report['stats']['complete']==len(prompts),[
+                (i,row) for i,scene in enumerate(report['scenes']) for row in scene if row['actual']!=row['goal']]
     if args.mode=='smoke':
         assert report['scenes'][0][-1]['actual']=='这段'
         assert report['scenes'][1][-1]['actual']=='这都'

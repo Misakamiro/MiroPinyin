@@ -52,7 +52,7 @@ payload['native/miro-lm/NOTICE.md']=(root.parent.parent/'docs/model-notice.md').
 payload['native/miro-lm/Apache-2.0.txt']=(model/'Apache-2.0.txt').read_bytes()
 manifest={name[7:]:hashlib.sha256(data).hexdigest() for name,data in payload.items() if name.startswith('native/')}
 payload['runtime.json']=json.dumps({'weasel':'0.18.0','librime':'1.18.0','protocol':1,'files':manifest},sort_keys=True).encode()
-for name in ['miro.lua','miro_rank.lua','miro_assist.lua','miro_lattice.lua','miro_gc.lua','miro_next.lua','miro_memory.lua']:
+for name in ['miro.lua','miro_rank.lua','miro_assist.lua','miro_lattice.lua','miro_gc.lua','miro_next.lua','miro_memory.lua','miro_long_word.lua']:
     payload['lua/'+name]=(root/name).read_bytes()
 for name,data in {**files,**payload}.items():
     if '..' in Path(name).parts or Path(name).is_absolute() or any(token in name.lower() for token in ['.userdb','personal_','miro_words','ms_learned','miro_microsoft','custom_phrase.txt']):

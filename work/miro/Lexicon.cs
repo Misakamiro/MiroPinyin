@@ -12,7 +12,8 @@ public sealed partial class Manager {
 
     const string PersonalTranslator="lua_translator@*miro";
     const string PersonalPosition="engine/translators/@before 1";
-    internal void ConfigureTranslators(JsonObject patch,bool smart,string? source=null) {
+    internal const string WordPreview="lua_filter@*miro_long_word";
+    internal void ConfigureTranslators(JsonObject patch,bool smart,string? source=null,bool stockPreview=false) {
         // Four vowel runs plus an internal initial that cannot form full
         // pinyin. Keep valid zh/ch/sh, ng and all short spellings eligible.
         const string path="translator/disable_user_dict_for_patterns/+";
@@ -23,6 +24,9 @@ public sealed partial class Manager {
             if(smart)rules.Add(mixed);
             else if(rules.Count==0)patch.Remove(path);
         }else if(smart&&!patch.ContainsKey(path))patch[path]=new JsonArray(mixed);
+        const string filters="engine/filters/@";
+        foreach(var entry in patch.Where(x=>x.Key.StartsWith(filters)&&x.Value?.ToString()==WordPreview).ToArray())
+            patch.Remove(entry.Key);
         const string mine="lua_translator@*miro_gc";
         const string prefix="engine/translators/@";
         if(patch[PersonalPosition]?.ToString()==PersonalTranslator)patch.Remove(PersonalPosition);
@@ -39,6 +43,15 @@ public sealed partial class Manager {
             if(yaml.Documents.Count!=1||yaml.Documents[0].RootNode is not YamlMappingNode root||
                !root.Children.TryGetValue("engine",out var engine)||engine is not YamlMappingNode map||
                !map.Children.TryGetValue("translators",out var nodes)||nodes is not YamlSequenceNode names)return;
+            if(stockPreview&&!patch.Any(x=>x.Key.StartsWith("long_word_filter")||
+                x.Key.StartsWith("engine/filters")&&x.Key!="engine/filters/+")&&
+                map.Children.TryGetValue("filters",out var list)&&list is YamlSequenceNode order) {
+                for(int i=0;i<order.Children.Count;i++){
+                    if(order.Children[i] is not YamlScalarNode {Value:"lua_filter@*long_word_filter"})continue;
+                    patch[filters+i]=WordPreview;
+                    break;
+                }
+            }
             for(int idx=0;idx<names.Children.Count;idx++){
                 if(names.Children[idx] is YamlScalarNode {Value:"lua_translator@*force_gc"}){
                     patch[prefix+idx]=mine;

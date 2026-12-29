@@ -52,6 +52,15 @@ def worker(phase):
             e.enter('jingli')
             assert '经理:user_phrase' not in prop(b'test_types'),'A local pair escaped into global word frequency'
             return
+        if phase=='long':
+            raw='womenjintianxiawuquchifan'
+            word=e.enter(raw)[0]
+            assert len(word)>=7 and word+':sentence' in prop(b'test_types'),(word,prop(b'test_types'))
+            e.keypress(' ')
+            assert e.commit()==word
+            e.enter(raw)
+            assert word+':user_phrase' not in prop(b'test_types'),'Automatic long sentence was stored'
+            return
         if phase=='mixed':
             assert e.enter('gongsyemeishuo')[0]=='公司也没说'
             e.keypress(' ')
@@ -160,7 +169,7 @@ if __name__=='__main__':
   for i,v in ipairs(top) do kinds[i]=v.text..":"..v:get_genuine().type end
   ctx:set_property('test_types',table.concat(kinds,"|"))
 '''+start),'utf8')
-            for phase in ('once','repeat','final','mixed','corrected'):
+            for phase in ('once','repeat','final','mixed','corrected','long'):
                 subprocess.run([sys.executable,'-B','-X','utf8',__file__,phase],
                                env=dict(os.environ,MIRO_LAB=str(clone)),check=True)
             import time

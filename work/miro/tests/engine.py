@@ -25,6 +25,18 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             start='function M.search(env,raw,first,prior,started)\n'
             assert body.count(start)==1
             lattice.write_text(body.replace(start,start+'  if true then return end\n'),'utf8')
+        if '--preview-depth' in sys.argv:
+            assert 'lua_filter@*miro_long_word' in (lab/'build/rime_ice.schema.yaml').read_text('utf8')
+            check=Path(__file__).with_name('preview_depth.lua')
+            shutil.copyfile(check,lab/'lua/test_preview.lua')
+            script=lab/'lua/miro_rank.lua'
+            body=script.read_text('utf8')
+            start='  lattice.init(env)'
+            assert body.count(start)==1
+            script.write_text(body.replace(start,start+"""
+  local ok,reason=pcall(require('test_preview'))
+  env.engine.context:set_property('test_preview',ok and 'ok' or tostring(reason))
+"""),'utf8')
         if '--personal' in sys.argv:
             translator=lab/'lua/miro.lua'
             body=translator.read_text('utf8')
@@ -41,6 +53,7 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             (lab/'miro_words.tsv').write_text('经典\tjingdian\t10\n背景\tbeijing\t100\n'
                                               '市\tshi\t100\n舍\tshe\t100\n关\tguan\t100\n充值\tchongzhi\t10\n'
                                               '的\tde\t10\n你\tni\t100\n重制\tchognzhi\t100\n'
+                                              '一曲\tyiqu\t10\n一区\tyiqu\t10\n'
                                               '充值\tchonghzi\t10\n','utf8')
             (lab/'miro_import_pins.tsv').write_text('时间\tshijian\n北京\tbeijing\n汇付\thuiffu\n','utf8')
             import time
@@ -217,6 +230,18 @@ def main():
             keypress(str(items.index(goal)+1))
             assert commit()==goal
         print('PASS full syllables, multiple initials, competing readings and complete commits')
+        return
+    if '--preview-depth' in sys.argv:
+        message=ct.create_string_buffer(512)
+        api.RimeGetProperty(session,b'test_preview',message,len(message))
+        assert message.value==b'ok',message.value
+        first=enter('zhaozhemchongzhixiaqu')
+        assert first[0]=='照这么重置下去'
+        second=keypress(0xff56)[1]
+        third=keypress(0xff56)[1]
+        assert len(set(first+second+third))==21,(first,second,third)
+        assert keypress(0xff55)[1]==second and keypress(0xff55)[1]==first
+        print('PASS bounded first-page preview, later pages, partial input and custom settings')
         return
     if '--verified-choice' in sys.argv:
         # The same wrong key can have multiple real homophones. Only use
@@ -881,6 +906,52 @@ def main():
                     prior+=word
                 return prior
 
+            prior=confirmed(('zuijia','最佳'))
+            items,request=pool('dao',prior)
+            assert '导' in items[3:7] and request.split('|')==['dao',*items[:2],'导'],(items,request)
+            assert refresh(request,'导')==['导']+[x for x in items if x!='导']
+            keypress(' ')
+            assert commit()=='导'
+            prior=confirmed(('qing','请'),('zunzhao','遵照'))
+            items,request=pool('zhi',prior)
+            assert items[0]=='执' and not request,(items,request)
+            keypress(' ')
+            assert commit()=='执'
+            prior=confirmed(('fujin','附近'))
+            items,request=pool('jing',prior)
+            assert '景' in items[3:] and items.count('景')==1,(items,request)
+            prior=confirmed(('fujin','附近'),('you','有'),('naxie','哪些'))
+            items,request=pool('jing',prior)
+            assert items[0]=='景' and '经' in items and not request,(items,request)
+            keypress(str(items.index('经')+1))
+            assert commit()=='经'
+            assert pool('jing',prior)[0][0]=='经'
+            prior=confirmed(('zhoubian','周边'),('you','有'),('shenme','什么'))
+            assert pool('jing',prior)[0][0]=='景'
+            assert pool('jing',prior+'。')[0][0]!='景'
+            assert pool('jing','其他')[0][0]!='景'
+            assert '景' not in enter('j',prior)[:1]
+            prior=confirmed(('gongsi','公司'))
+            assert pool('ye',prior)[0][0]=='也'
+            prior=confirmed(('qianghua','强化'),('gao','高'))
+            items,request=pool('zhi',prior)
+            assert '质' in items and '质' in request.split('|')[1:],(items,request)
+            assert refresh(request,'质')[0]=='质'
+            prior=confirmed(('duochang','多长'))
+            items,request=pool('shi',prior)
+            assert items[0]=='时' and items.count('时')==1,(items,request)
+            prior=confirmed(('chufa','出发'))
+            items,request=pool('shi',prior)
+            assert '是' in items[:3] and '时' in items,items
+            prior=confirmed(('lianxi','联系'))
+            items,request=pool('dian',prior)
+            # 联系点 and 联系电话 are both dictionary entries. Keep the exact one.
+            assert items[0]=='点' and '电' in items and not request,(items,request)
+            prior=confirmed(('wangluo','网络'),('anquan','安全'))
+            items,request=pool('guan',prior)
+            assert '管' in items and '管' in request.split('|')[1:] and len(request.split('|'))<=4,(items,request)
+            assert all(len(w)==1 for w in request.split('|')[1:]),request
+            assert refresh(request,'管')[0]=='管'
             prior=confirmed(('zhongguo','中国'),('kexue','科学'),('jishu','技术'))
             items,request=pool('guan',prior)
             assert items[0]=='馆' and not request,(items,request)
@@ -960,6 +1031,17 @@ def main():
             items,request=pool('zhineng','这次')
             assert items[0]=='智能' and request=='zhineng|智能|只能',(items,request)
             assert refresh(request,'只能')[:2]==['只能','智能']
+            # The original winner must stay in the two-word comparison.
+            # Only a confirmed reading can nominate the later entry.
+            api.RimeSetProperty(session,b'miro_preceding','zhide:值得|'.encode())
+            items,request=pool('yiqu','值得')
+            assert '一去' in items[2:] and request=='yiqu|一曲|一去',(items,request)
+            assert refresh('yiqu|一曲|一区','一区')==items
+            assert refresh(request,'一去')==['一去']+[x for x in items if x!='一去']
+            keypress(' ')
+            assert commit()=='一去'
+            api.RimeSetProperty(session,b'miro_preceding','zhide:值得|'.encode())
+            assert pool('yiqu','其他')[1]=='yiqu|一曲|一区'
             print('PASS soft favorites and preferences, explicit choice, personal and imported pins, shortcuts')
             return
         assert not pool('zhineng','')[1]
