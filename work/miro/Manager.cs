@@ -83,11 +83,28 @@ public sealed partial class Manager {
     static ZipArchive Resource(string name="pack.zip")=>new(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!,ZipArchiveMode.Read);
     static string Text(ZipArchive z,string key){using var f=new StreamReader(z.GetEntry(key)!.Open());return f.ReadToEnd();}
     static string Hash(string path){using var f=File.OpenRead(path);return Convert.ToHexString(SHA256.HashData(f));}
+    static bool BusyFile(Exception ex)=>
+        (ex is IOException or UnauthorizedAccessException)&&(ex.HResult&0xffff) is 5 or 32 or 33;
+    static void ReplaceStaged(string tmp,string dest){
+        // A reader may briefly hold the existing file without delete sharing.
+        for(int delay=20;;delay*=2){
+            try{File.Move(tmp,dest,true);return;}
+            catch(Exception ex)when(delay<=160&&BusyFile(ex)){Thread.Sleep(delay);}
+        }
+    }
     static void Put(string dest,string value){
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        if(dest.EndsWith(".custom.yaml",StringComparison.OrdinalIgnoreCase)&&File.Exists(dest)){
+            try{
+                if(new FileInfo(dest).Length==Encoding.UTF8.GetByteCount(value)&&
+                   File.ReadAllBytes(dest).AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(value)))return;
+            }catch(Exception ex)when(BusyFile(ex)){ /* Fall through to the bounded replacement. */ }
+        }
         var tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
-        File.WriteAllText(tmp,value,new UTF8Encoding(false));
-        File.Move(tmp,dest,true);
+        try{
+            File.WriteAllText(tmp,value,new UTF8Encoding(false));
+            ReplaceStaged(tmp,dest);
+        }finally{File.Delete(tmp);}
     }
     public static void Open(string link)=>Process.Start(new ProcessStartInfo(link){UseShellExecute=true});
     static int Exec(string path,params string[] args){

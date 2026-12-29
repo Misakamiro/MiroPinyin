@@ -216,6 +216,49 @@ def main():
             assert commit()==goal
         print('PASS full syllables, multiple initials, competing readings and complete commits')
         return
+    if '--verified-fragments' in sys.argv:
+        alternatives=enter('cangaunde')
+        assert alternatives[0]=='参观的' and '餐馆的' in alternatives[1:],alternatives
+        for raw,word in [('jiuddianma','酒店吗'),('dizhisgi','地址是'),('niqugyo','你去过'),
+                         ('mepniaoshi','门票是'),('danhuama','电话吗')]:
+            items=enter(raw)
+            assert word in items[1:] and items.count(word)==1,(raw,word,items)
+            keypress(str(items.index(word)+1))
+            assert commit()==word
+        assert not (root/'miro_choices.stats').exists(),'A temporary combination became a correction vote'
+        print('PASS verified fragments, exact commit and no correction learning')
+        return
+    if '--indexed' in sys.argv:
+        for raw,goal in [('xiaqou','校区'),('yunqei','运维')]:
+            items=enter(raw,'我想去')
+            assert goal in items[1:],(raw,items)
+            keypress(str(items.index(goal)+1))
+            assert commit()==goal
+            again=enter(raw,'我想去')
+            assert again[0]==goal,(raw,again)
+            assert enter(raw,'不同的前文')[0]!=goal
+        api.RimeSetOption(session,b'miro_local_context',0)
+        api.RimeSetOption(session,b'miro_local_context',1)
+        assert '牙签肉' in enter('yaianrou','想吃')[:3]
+        assert enter('xxiinde')[0]=='细心的'
+        assert '清迈' in enter('qingmia')
+        items=enter('biyexiaoypu')
+        keypress(str(items.index('毕业校友')+1))
+        assert commit()=='毕业校友',items
+        assert enter('suuidong')[0]=='隧洞'
+        for code,goal in [('diianmen','地安门'),('yunqei','运维'),('jdiiandao','几点到'),
+                          ('cuin','促进'),('shenqibg','申请'),('xiaqou','校区')]:
+            items=enter(code)
+            assert goal in items and len(items)==len(set(items)),(code,goal,items)
+            keypress(str(items.index(goal)+1))
+            assert commit()==goal,(code,items)
+        for code,literal,extra in [('juguang','聚光','激光'),('xiangxun','香薰','乡村')]:
+            items=enter(code)
+            assert items[0]==literal and extra in items[1:],(code,items)
+            keypress(str(items.index(extra)+1))
+            assert commit()==extra
+        print('PASS indexed repairs for repeats, neighbours, omitted letters, transpositions and literal protection')
+        return
     if '--recall' in sys.argv:
         def after(code,left,raw):
             api.RimeSetOption(session,b'miro_local_context',0)

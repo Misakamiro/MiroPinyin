@@ -38,6 +38,49 @@ local function bin(key,suffix)
   return suffix and id+buckets or id
 end
 
+-- SLEX1 follows the original primary and optional RLEX1 sections.
+-- Keep it in a packed string; never expand all of the words into Lua tables.
+local mask,bitBytes=0x7fffff,1048576
+local directory=bitBytes*2+bitBytes//2
+local shortStart=directory+4*65537
+local function readShort(f,start)
+  if f:seek('set',start)~=start or f:read(6)~="SLEX1\n" then return end
+  local size=f:read(4)
+  if not size or #size~=4 then return end
+  local n=string.unpack("<I4",size)
+  if n<=shortStart or n>25165824 or f:seek('end')~=start+26+n then return end
+  if not f:seek('set',start+10) then return end
+  local generation=f:read(16)
+  if not generation or #generation~=16 then return end
+  for other in pairs(sessions) do
+    if other.shortId==generation and #other.short==n then return other.short,generation end
+  end
+  local body=f:read(n)
+  if not body or #body~=n or string.unpack("<I4",body,directory+1)~=shortStart or
+     string.unpack("<I4",body,shortStart-3)~=n then return end
+  return body,generation
+end
+
+local function fingerprint(key)
+  local value=0
+  for i=1,#key do value=(value*131+key:byte(i))&mask end
+  return value
+end
+local function possible(body,value,offset)
+  return body:byte(offset+(value>>3)+1)&(1<<(value&7))~=0
+end
+local function hasPrefix(env,key)
+  return not env.short or #key<4 or possible(env.short,fingerprint(key),0)
+end
+local function mayContinue(env,key)
+  return not env.short or possible(env.short,fingerprint(key)&0x3fffff,bitBytes*2)
+end
+local function shortBlock(body,value)
+  local first,last=string.unpack("<I4I4",body,directory+1+4*(value&65535))
+  if first<shortStart or last<first or last>#body then return end
+  return "\n"..body:sub(first+1,last)
+end
+
 function M.init(env)
   env.lex_path=rime_api.get_user_data_dir().."/miro_lex.idx"
   local f=io.open(env.lex_path,"rb")
@@ -49,8 +92,12 @@ function M.init(env)
       local start=string.unpack("<I4",offsets,#offsets-3)
       if f:seek('set',start) and f:read(6)=="RLEX1\n" then
         local extra=f:read(4*65537)
-        if extra and #extra==4*65537 then env.recovery=extra end
+        if extra and #extra==4*65537 then
+          env.recovery=extra
+          start=string.unpack("<I4",extra,#extra-3)
+        end
       end
+      env.short,env.shortId=readShort(f,start)
     end
   end
   f:close()
@@ -66,12 +113,18 @@ local function bucket(env,key,suffix,cap)
   if hit then return cap and hit:sub(1,cap+1) or hit end
   local start,stop=string.unpack("<I4I4",env.offsets,id*4+1)
   if start>=stop or stop-start>4194304 then return "" end
+  local size=stop-start
+  if cap and size>cap then
+    local wider=cap<32768 and env.cache[id+32768*2*buckets]
+    if wider then return wider:sub(1,cap+1) end
+    id=id+cap*2*buckets
+    if env.cache[id] then return env.cache[id] end
+  end
   local f=io.open(env.lex_path,"rb")
   if not f then return "" end
-  local size=stop-start
   local block=f:seek("set",start) and f:read(cap and math.min(size,cap) or size) or ""
   f:close()
-  if cap and size>cap then return "\n"..block end
+  if #block~=(cap and math.min(size,cap) or size) then return "" end
   if #block>4194303 then return "\n"..block end
   while env.bytes+#block>4194304 and env.oldest<=#env.recent do
     local drop=env.recent[env.oldest]
@@ -93,13 +146,14 @@ end
 local function lookup(env,key,limit)
   local hit=env.exact[key]
   if hit and hit.limit>=limit then return hit end
-  local data=bucket(env,key,false)
+  if not hasPrefix(env,key) then return {} end
+  local data=env.short and #key<=12 and shortBlock(env.short,fingerprint(key)) or bucket(env,key,false)
   local res={limit=limit}
   local pos=1
   while #res<limit do
     local _,last=data:find("\n"..key..":",pos,true)
     if not last then break end
-    local word,weight=data:match("^([^:\n]+):(%d+):",last+1)
+    local word,weight=data:match("^([^:\n]+):(%d+)[:\n]",last+1)
     if word then res[#res+1]={word,tonumber(weight)} end
     pos=last+1
   end
@@ -118,7 +172,14 @@ end
 
 function M.contains(env,key,word)
   if not env.offsets or (env.prefixRaw==key and not complete(env,key)) then return false end
-  return bucket(env,key,false):find("\n"..key..":"..word..":",1,true)~=nil
+  local needle="\n"..key..":"..word..":"
+  if env.short and #key<=12 then
+    local hash=fingerprint(key)
+    if not possible(env.short,hash,bitBytes) then return false end
+    local block=shortBlock(env.short,hash)
+    if block then return block:find(needle,1,true)~=nil end
+  end
+  return bucket(env,key,false):find(needle,1,true)~=nil
 end
 
 -- The next character can start a longer word. Use only the frequent
@@ -156,8 +217,10 @@ end
 function M.recall(env,raw,prior,confirmed)
   if not env.offsets or not syllables[raw] then return end
   for code,left in confirmed:gmatch("([a-z]+):([^|]+)|") do
-    if prior:sub(-#left)==left then
-      local block=env.cache[bin(code..raw,false)]
+    if prior:sub(-#left)==left and mayContinue(env,left..raw) then
+      local key=code..raw
+      local block=env.cache[bin(key,false)]
+      if not block and env.short and env.exact[key] and hasPrefix(env,key) then block=bucket(env,key,false) end
       if block then
         local char,weights=continuationHead(block,code,left,raw)
         if char then
@@ -181,7 +244,7 @@ end
 -- A matching bucket alone says nothing about the reading or the context.
 -- Only a unique one-character extension of the exact committed text qualifies.
 local function extension(env,key,left)
-  if not env.recovery or #key<5 or #key>36 then return end
+  if not env.recovery or #key<5 or #key>36 or not mayContinue(env,key) then return end
   local start,stop=recoveryRange(env,key,#key,0)
   if stop<=start or stop-start>16384 then return end
   local file=io.open(env.lex_path,'rb')
@@ -257,7 +320,7 @@ end
 function M.finish(env,raw,prior,confirmed,first)
   if not env.offsets or #raw<4 or #raw>14 or first._end~=#raw then return end
   for code,left in confirmed:gmatch('([a-z]+):([^|]+)|') do
-    if #left>=6 and prior:sub(-#left)==left and #code+#raw<=28 then
+    if #left>=6 and prior:sub(-#left)==left and #code+#raw<=28 and hasPrefix(env,code..raw) then
       local block=bucket(env,code..raw,false)
       local prefix="\n"..code..raw
       local pos,best,score,runner,literal=1,nil,0,0,0
@@ -374,6 +437,59 @@ local function distance(a,b,lo,hi)
   end
 end
 
+-- Evaluate a single edit using rolling hashes. Only build a spelling
+-- when its bit is set, then verify the exact dictionary row and edit.
+local powers={[0]=1}
+for i=1,12 do powers[i]=(powers[i-1]*131)&mask end
+function M.corrections(env,raw)
+  local body=env.short
+  local n=#raw
+  if not body or n<4 or n>13 or syllables[raw] then return end
+  local state=env.graph and env.graph[n]
+  if not state then return end
+  if state.edits then return state.edits end
+  local out,seen={},{}
+  local function probe(hash,i,change,j)
+    hash=hash&mask
+    if not possible(body,hash,bitBytes) then return end
+    local key=raw:sub(1,i-1)..change..raw:sub(j)
+    if seen[key] then return end
+    seen[key]=true
+    local cost=distance(raw,key)
+    local block=cost and shortBlock(body,hash)
+    if not block then return end
+    for word,weight in block:gmatch("\n"..key..":([^:\n]+):(%d+)") do
+      if #word>=6 then
+        out[#out+1]={word=word,weight=tonumber(weight),cost=cost,key=key}
+      end
+    end
+  end
+  local whole,head=fingerprint(raw),0
+  for i=1,n+1 do
+    local a,b=raw:byte(i,i+1)
+    if n<12 then
+      local power=powers[n-i+1]
+      local base=whole+((head*130)&mask)*power
+      for c=97,122 do
+        local hash=(base+c*power)&mask
+        if possible(body,hash,bitBytes) then probe(hash,i,string.char(c),i) end
+      end
+    end
+    if not a then break end
+    local power=powers[n-i]
+    probe(whole-((head*130+a)&mask)*power,i,"",i+1)
+    if n<=12 then
+      if b and a~=b then probe(whole+(b-a)*130*powers[n-i-1],i,string.char(b,a),i+2) end
+      for c in near[raw:sub(i,i)]:gmatch('.') do
+        if c:byte()~=a then probe(whole+(c:byte()-a)*power,i,c,i+1) end
+      end
+    end
+    head=(head*131+a)&mask
+  end
+  state.edits=out
+  return out
+end
+
 -- Rime can commit a complete abbreviation. Only learn a spelling edit
 -- when every syllable of the replacement is a full reading of its Han.
 function M.retyped(bad,raw,cand)
@@ -448,6 +564,20 @@ end
 local function variants(env,raw,limit,lo,hi)
   -- A page fallback inspects only the highest-weight rows from each end.
   -- Its fixed work cap must not depend on the OS timer or warm bucket cache.
+  if env.short and raw==env.prefixRaw and #raw<=11 then
+    local indexed=M.corrections(env,raw)
+    if indexed and #indexed==0 then return indexed end
+    local state=env.graph[#raw]
+    if limit and indexed and state[1] and state[1].changes==1 and not raw:find("(.)%1") then
+      local usable={}
+      for _,v in ipairs(indexed) do
+        if (#v.key>=#raw or v.cost==0.8) and distance(raw,v.key,lo,hi) then
+          usable[#usable+1]=v
+        end
+      end
+      if #usable>0 then return usable end
+    end
+  end
   local quick=not limit
   local cached=env.previous[raw]
   if not quick and cached and cached.lo==lo and cached.hi==hi then return cached end
@@ -460,7 +590,10 @@ local function variants(env,raw,limit,lo,hi)
   local boundary=hi or state and state.broken
   local leading=boundary and boundary<=4 and #raw>=7 and #raw<=12
   for _,reverse in ipairs({false,true}) do
-    local block=bucket(env,raw,reverse,quick and (reverse and leading and 16384 or 8192))
+    -- Without a longer anchor we visit at most 256 rows. Even the
+    -- largest MLEX15 row fits in 128 bytes (8 Han and 48 code bytes).
+    local cap=quick and (reverse and leading and 16384 or 8192) or half<4 and 32768
+    local block=bucket(env,raw,reverse,cap)
     -- A transposition near the start destroys the forward bucket key.
     -- Probe at most three exact keys in the common part of the intact suffix.
     if reverse and leading then
@@ -562,6 +695,7 @@ end
 -- The rows in each bucket are ordered by frequency. A spare page slot
 -- can complete the last syllable without guessing an entire next word.
 local function finishSyllable(env,raw,seen)
+  if not hasPrefix(env,raw) then return end
   local cap=not seen and (#raw>=9 and 65536 or 8192)
   local block=bucket(env,raw,false,cap)
   local pos=1
@@ -644,7 +778,8 @@ function M.rescue(env,raw,top)
     elseif word~=best and (not runner or score>runner) then runner,second=score,word end
   end
   if #raw<=12 then
-    for _,v in ipairs(variants(env,raw)) do
+    local options=not first and M.corrections(env,raw) or variants(env,raw)
+    for _,v in ipairs(options) do
       consider(v.word,v.weight,v.cost)
     end
   end
@@ -960,6 +1095,96 @@ local function soundOf(char,part)
   return bin:match(char.."("..part.."[a-z]*) ")
 end
 
+-- A fragment can have two common readings of the same intact pair,
+-- e.g. 参观的 and 餐馆的. Check the syllable boundaries for both.
+local function publicWord(env,key,word)
+  if #key>12 then return false end
+  local block=shortBlock(env.short,fingerprint(key))
+  return block and block:find("\n"..key..":"..word..":%d+\n")~=nil
+end
+local function pairVariant(env,a,b,original)
+  for _,entry in ipairs(lookup(env,a..b,6)) do
+    local word=entry[1]
+    if entry[2]<10000 then break end
+    if #word==6 and word~=original and soundOf(word:sub(1,3),a) and soundOf(word:sub(4),b) and
+       publicWord(env,a..b,word) then
+      return word
+    end
+  end
+end
+
+local function fragment(env,a,b,c)
+  local key=a..b..c
+  local ok,text=pcall(translate,env,key)
+  if not ok then env.unsupported=true return end
+  if not text or #text~=9 or not soundOf(text:sub(1,3),a) or not soundOf(text:sub(4,6),b) or
+     not soundOf(text:sub(7),c) then return end
+  if publicWord(env,a..b,text:sub(1,6)) then
+    local alt=pairVariant(env,a,b,text:sub(1,6))
+    if alt then return text,alt..text:sub(7) end
+    local endWord=lookup(env,c,1)[1]
+    if endWord and endWord[2]>=1000000 and #endWord[1]==3 and endWord[1]~=text:sub(7) and
+       publicWord(env,c,endWord[1]) then
+      return text,text:sub(1,6)..endWord[1]
+    end
+    return text
+  elseif publicWord(env,b..c,text:sub(4)) then
+    local alt=pairVariant(env,b,c,text:sub(4))
+    return text,alt and text:sub(1,3)..alt
+  end
+end
+
+-- Reuse a single-edit path and accept only an attested two-character
+-- word plus a single syllable. Never treat it as a learnt phrase.
+function M.fragment(env,raw,fixes,firstWord)
+  if not env.short or env.unsupported or #raw<6 or #raw>13 then return end
+  local state=env.graph[#raw]
+  if not state or not state.broken and (not state.valid or #firstWord.text~=9 or firstWord:get_genuine().type~='sentence') then return end
+  for _,last in ipairs(state) do
+    local mid=last.prev
+    local first=mid and mid.prev
+    if state.broken and last.changes==1 and first and first.prev and not first.prev.prev then
+      local a,b,c=first.code,mid.code,last.code
+      if distance(raw,a..b..c) and (possible(env.short,fingerprint(a..b),bitBytes) or
+         possible(env.short,fingerprint(b..c),bitBytes)) then
+        return fragment(env,a,b,c)
+      end
+    end
+  end
+  -- A swap can straddle two syllables. The short index still knows
+  -- the corrected spelling even if the segmented path missed the cut.
+  for _,v in ipairs(fixes) do
+    if #v.word==9 and v.cost<=1 then
+      local _,parts=M.learnedReading(v.key,v.word,true)
+      if parts then return fragment(env,parts:match("^([a-z]+)%.([a-z]+)%.([a-z]+)$")) end
+    end
+  end
+  -- The final syllable can be a separate word. Reuse the correction
+  -- candidates computed before the typist entered that last syllable.
+  for cut=math.max(4,#raw-6),#raw-2 do
+    local ending=raw:sub(cut+1)
+    if syllables[ending] and (state.broken or soundOf(firstWord.text:sub(-3),ending)) then
+      local prefix=raw:sub(1,cut)
+      local choices=M.corrections(env,prefix)
+      local best,score=nil,-1
+      for _,v in ipairs(choices or {}) do
+        if #v.word==6 and v.weight>=(state.valid and 200000 or 10000) then
+          local rank=math.log(v.weight)*0.56-v.cost
+          if rank>score then best,score=v,rank end
+        end
+      end
+      if best then
+        local _,parts=M.learnedReading(best.key,best.word,true)
+        if parts then
+          local a,b=parts:match("^([a-z]+)%.([a-z]+)$")
+          return fragment(env,a,b,ending)
+        end
+      end
+      break
+    end
+  end
+end
+
 local function fits(part,code)
   return part==code or not syllables[part] and code:sub(1,#part)==part
 end
@@ -968,7 +1193,7 @@ end
 -- Two matching ends can support different words between them.
 local function around(env,parts,start,at)
   local prefix=table.concat(parts,"",start,at)
-  if #prefix<3 then return end
+  if #prefix<3 or not hasPrefix(env,prefix) then return end
   local block=bucket(env,prefix,false)
   local needle="\n"..prefix
   local pos,best,quality=1,nil,0
@@ -1275,7 +1500,6 @@ function M.search(env,raw,first,prior,started)
     if not a then from,to=left,right end
     for _,v in ipairs(variants(env,key,deadline,from,to)) do
       if v.word~=existing and not used[v.word..":"..lo] then
-        used[v.word..":"..lo]=true
         local hits=0
         for _,c in utf8.codes(v.word) do if existing:find(utf8.char(c),1,true) then hits=hits+1 end end
         local size=utf8.len(v.word)
@@ -1286,7 +1510,10 @@ function M.search(env,raw,first,prior,started)
           if not guarded and (not full or hits>0 or v.cost<=1) then certain=true end
         end
         local score=math.log(v.weight+1)*0.56+math.min(4,hits)*1.25+math.min(12,#key)*0.13-v.cost
-        if (not a or (hits>=1 and same)) and (v.weight>=180 or hits>=2) then
+        -- A weak indexed hit must not suppress the stronger exact
+        -- insertion or transposition check below.
+        if (not v.key or score>=3) and (not a or (hits>=1 and same)) and (v.weight>=180 or hits>=2) then
+          used[v.word..":"..lo]=true
           choices[#choices+1]={word=v.word,score=score,lo=from and math.max(0,from-1) or lo,hi=to or hi,a=a,b=b,strong=certain,
             text=a and replace(first.text,a,b,v.word) or v.word}
         end
@@ -1302,10 +1529,10 @@ function M.search(env,raw,first,prior,started)
       local a,b=raw:sub(pos,pos),raw:sub(pos+1,pos+1)
       local key=raw:sub(1,pos-1)..(a==b and a or b..a)..raw:sub(pos+2)
       if a==b or pos~=3 or #raw<=7 then
-        local block=bucket(env,key,pos<4)
+        local block=env.short and shortBlock(env.short,fingerprint(key)) or bucket(env,key,pos<4)
         local _,last=block:find("\n"..key..":",1,true)
         if last then
-          local word,n=block:match("^([^:\n]+):(%d+):",last+1)
+          local word,n=block:match("^([^:\n]+):(%d+)[:\n]",last+1)
           if word and #word>=6 and word~=first.text and not used[word..":0"] and tonumber(n)>120 then
             used[word..":0"]=true
             choices[#choices+1]={text=word,word=word,lo=0,hi=#raw,score=math.log(tonumber(n)+1)*0.56,

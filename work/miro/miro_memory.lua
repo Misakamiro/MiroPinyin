@@ -163,7 +163,7 @@ function M.init(env)
     local seg=not ctx.composition:empty() and ctx.composition:back()
     if not seg or seg.start~=0 or seg.selected_index==0 then return end
     local cand=ctx:get_selected_candidate()
-    if cand and (cand.type=='miro_retry' or cand.type=='miro_prefix') then return end
+    if cand and (cand.type=='miro_retry' or cand.type=='miro_prefix' or cand.type=='miro_fragment') then return end
     local counted
     if option and ctx.input==option.code and (chosen==option.text or chosen==option.original) then
       local accepted=chosen==option.text

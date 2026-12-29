@@ -5,6 +5,24 @@ using System.Xml.Linq;
 namespace Miro;
 
 public sealed partial class Manager {
+    static void TestConfigReplacement(){
+        var m=new Manager(Directory.CreateTempSubdirectory("Miro-Test-config-").FullName);
+        var path=m.Safe("default.custom.yaml");
+        Put(path,"before");
+        using(var held=File.OpenRead(path)){
+            Put(path,"before");
+            try{Put(path,"blocked");throw new Exception("Locked file overwritten");}
+            catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){}
+            if(File.ReadAllText(path)!="before"||Directory.EnumerateFiles(m.Root,"*.tmp").Any())
+                throw new Exception("Failed replacement leaked a temporary file or changed the original");
+        }
+        using var temporary=File.OpenRead(path);
+        var release=new Thread(()=>{Thread.Sleep(80);temporary.Dispose();});
+        release.Start();
+        try{Put(path,"after");}finally{release.Join();}
+        if(File.ReadAllText(path)!="after")throw new Exception("Short lock did not recover");
+    }
+
     static void TestUnmarkedWords(){
         var m=new Manager(Directory.CreateTempSubdirectory("Miro-Test-spellings-").FullName);
         var names="  - cn_dicts/8105\n  - cn_dicts/base\n";
@@ -20,7 +38,15 @@ public sealed partial class Manager {
             throw new Exception("Ambiguous or missing reading guessed");
         Put(m.Safe("rime_ice.dict.yaml"),names);
         m.BuildLexicon();
-        if(File.ReadAllText(m.Safe(Lexicon)).Contains("银河列车"))throw new Exception("Stale supplementary terms");
+        var plain=File.ReadAllText(m.Safe(Lexicon));
+        if(plain.Contains("银河列车"))throw new Exception("Stale supplementary terms");
+        if(!index.Contains("SLEX1\n")||!plain.Contains("SLEX1\n"))throw new Exception("Short spelling table missing");
+        Put(m.Safe("cn_dicts/personal_sample.dict.yaml"),"星河\txing he\t800\n");
+        Put(m.Safe("rime_ice.dict.yaml"),names+"  - cn_dicts/personal_sample\n");
+        m.BuildLexicon();
+        var mixed=File.ReadAllText(m.Safe(Lexicon));
+        if(!mixed.Contains("xinghe:星河:800:\n")||!mixed.Contains("yinhang:银行:1500\n"))
+            throw new Exception("Mixed up public and imported words");
     }
     static void TestLegacyTasks(){
         var exe=Path.Combine(LegacyHome,Asset);
@@ -63,6 +89,7 @@ public sealed partial class Manager {
         TestReleaseFlow().GetAwaiter().GetResult();
         TestLegacyTasks();
         TestUnmarkedWords();
+        TestConfigReplacement();
         File.AppendAllText("check.log","PASS unmarked terms, word readings, unresolved polyphones, disabled source\n");
         File.AppendAllText("check.log","PASS legacy task ownership, permission fallback, cancel, retry and restore intent\n");
         using var pack=Resource();

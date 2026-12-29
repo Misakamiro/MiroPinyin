@@ -47,6 +47,8 @@ def replay(binary, lab, probe, prompts, policy, notifications=False, selection='
             lines=(data/'miro_choices.stats').read_text('utf8').splitlines()[1:]
             saved=[r for line in lines if len(r:=line.split('\t'))==6 and r[5]=='专' and r[:2]==['ji','辑']]
             assert len(saved)==1 and saved[0][2:4]==['3','0'],saved
+            fragments={'酒店吗','地址是','你去过','门票是','餐馆的','电话吗'}
+            assert not any(row.split('\t')[1] in fragments for row in lines),'Learned a transient combination'
         records = result.stdout.decode('utf8').splitlines()
         assert records[0] == f'loaded\t{int(active)}\t{int(active and not missing)}',records[:1]
         assert records[-1].startswith('peak\t')
@@ -111,6 +113,9 @@ if __name__ == '__main__':
                   'zhaozhemchongzhixiaqu:照这么重置下去','zhaozhemchongzhixiaqu:照这么充值下去',
                   'zhaozhmchongzhixiaqu:照这么重置下去','zhaozhemchongzxq:照这么重置下去',
                   'zhaozhem:照这么 chongzhixiaqu:重置下去','yue:余额 zhaozhemchongzhixiaqu:照这么充值下去',
+                  'diianmen:地安门','shenqibg:申请','juguang:激光','xiaqou:校区',
+                  'jiuddianma:酒店吗','dizhisgi:地址是','niqugyo:你去过','mepniaoshi:门票是',
+                  'cangaunde:餐馆的','danhuama:电话吗','biyexiaoypu:毕业校友',
                   'zhuan:专 ji:辑 .zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',
                   'xitong:系统 huifu:恢复 !!huifu:回复 .xitong:系统 huifu:回复',
                   'xitong:系统 huifu:恢复',

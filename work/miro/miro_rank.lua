@@ -555,6 +555,120 @@ local function recall(top,env,raw,prior,confirmed,nextItem)
   table.insert(top,page,extra)
 end
 
+-- Rime may translate only a final initial. Complete it in place only
+-- when the full corrected key ends in that same syllable.
+local function completeRepair(top,pos,raw,fix)
+  local item=top[pos]
+  if #fix.key~=#raw or item.start~=0 or item._end>=#raw or item:get_genuine().type~='phrase' then return end
+  local pre=item.preedit or ''
+  local prefix=raw:sub(1,item._end)
+  if not pre:match(' [a-z]h?$') or pre:gsub(' ','')~=prefix or fix.key:sub(1,item._end)~=prefix then return end
+  local _,parts=lattice.learnedReading(fix.key,fix.word,true)
+  if parts and parts:gsub('%.',' '):sub(1,#pre)==pre then
+    local whole=Candidate('miro_suggestion',0,#raw,fix.word,item.comment)
+    whole.preedit=pre..raw:sub(item._end+1)
+    top[pos]=whole
+  end
+end
+
+-- Offer only whole, verified replacements. Don't displace a full
+-- translation, a personal entry, or a different supported correction.
+local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem)
+  local first=top[1]
+  if not first or not state or #raw<4 or #raw>13 then return end
+  local kind=first:get_genuine().type
+  if kind=='miro' or kind=='custom_phrase' or first.text:find('[a-zA-Z]') then return end
+  local fixes=lattice.corrections(env,raw)
+  if not fixes then return end
+  local fragment,another=lattice.fragment(env,raw,fixes,first)
+  if #fixes==0 and not fragment then return end
+  local page=math.min(9,env.engine.schema.page_size or 7)
+  local seen,heads={},{}
+  for i=1,page do
+    if not top[i] and nextItem then top[i]=nextItem() end
+    local item=top[i]
+    if not item then break end
+    seen[item.text]=i
+    if item._end<#raw and #item.text==3 then heads[item.text]=true end
+  end
+  -- A spelling candidate may have been added after the first ranking pass.
+  local previous=recent and seen[recent]
+  if previous and previous>1 and top[previous].type=='miro_suggestion' then
+    table.insert(top,1,table.remove(top,previous))
+    return
+  end
+  local best,second,score,runner=nil,nil,-1,-1
+  local leader,high,other=nil,-1,-1
+  local supported={}
+  for _,v in ipairs(fixes) do
+    local word=v.word
+    supported[word]=true
+    if seen[word] and state.broken and not state.valid and not state.open then
+      completeRepair(top,seen[word],raw,v)
+    end
+    if #word<=12 and v.weight>=100 and (#v.key>=#raw or v.cost==0.8) and
+       (not state.valid or v.weight>=10000 or word==recent or
+        #word>=9 and (word:sub(1,6)==first.text:sub(1,6) or word:sub(-6)==first.text:sub(-6))) then
+      local quality=math.log(1+v.weight)*0.56-v.cost
+      if heads[word:sub(1,3)] then quality=quality+1.2 end
+      if word==recent then quality=quality+20 end
+      if quality>high then
+        if not leader or leader.word~=word then other=high end
+        high,leader=quality,v
+      elseif word~=leader.word and quality>other then other=quality end
+      if not seen[word] then
+        if quality>score then
+          if not best or best.word~=word then second,runner=best,score end
+          best,score=v,quality
+        elseif word~=best.word and quality>runner then second,runner=v,quality end
+      end
+    end
+  end
+  if fragment and (seen[fragment] or supported[fragment]) then
+    fragment=another
+  end
+  if fragment and not seen[fragment] and not supported[fragment] then
+    local extra={word=fragment,temporary=true}
+    if not best then
+      best=extra
+    elseif not second or second.key~=best.key then second=extra end
+  end
+  local function offer(fix,slot)
+    local cand=Candidate(fix.temporary and 'miro_fragment' or 'miro_suggestion',0,#raw,fix.word,'')
+    cand.preedit=raw
+    table.insert(top,math.min(slot,#top+1),cand)
+  end
+  if best and not best.temporary and best.word==recent then offer(best,1) return end
+  local function spare(item)
+    if not item then return true end
+    if supported[item.text] then return false end
+    local source=item:get_genuine().type
+    return source=='completion' or item._end<#raw and (source=='phrase' or source=='sentence')
+  end
+  if leader and not recent and first==initial and leader.word~=first.text and
+     (not protected or env.offered and env.offered.text==leader.word) and
+     state.broken and not state.valid and not state.open and #raw>=5 and
+     leader.weight>=20000 and high-other>=0.7 and
+     (kind=='sentence' and #first.text>#leader.word or first._end<#raw and
+      (kind=='phrase' or kind=='user_phrase' and leader.word:sub(1,#first.text)==first.text)) and
+     lattice.learnedReading(leader.key,leader.word,true)==leader.key then
+    local pos=seen[leader.word]
+    if pos and top[pos].type=='miro_suggestion' then
+      if memory.adjust(env,raw,leader.word,first.text,1)==1 then table.insert(top,1,table.remove(top,pos)) end
+    elseif not pos and page>=4 and spare(top[page]) then
+      offer(leader,memory.adjust(env,raw,leader.word,first.text,1))
+      return
+    end
+  end
+  if not best or page<4 or not spare(top[page]) then return end
+  if page>=6 and second and spare(top[page-1]) then
+    offer(best,page-1)
+    offer(second,page)
+  else
+    offer(best,page)
+  end
+end
+
 function M.func(input,env)
   local ctx=env.engine.context
   local raw=ctx.input
@@ -727,6 +841,9 @@ function M.func(input,env)
     if #raw>=2 and #raw<=6 and prior~='' and not retry and not env.acronyms[raw] and
        ctx:get_property('miro_edit')=='' then
       recall(top,env,raw,prior,ctx:get_property('miro_preceding'),#top>=limit and nextItem)
+    end
+    if env.short and not retry and offset==0 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
+      offerRepairs(top,env,raw,state,initial,protected,explicit and recent,#top>=limit and nextItem)
     end
     for _,cand in ipairs(top) do
       if not emitted[cand.text] then emitted[cand.text]=true yield(retry and tentative(cand,raw) or cand) end

@@ -307,6 +307,10 @@ function M.init(env)
       if segment and segment.start==0 then
         local raw=context.input
         local cand=confirmed and context:get_selected_candidate()
+        if cand and cand.type=='miro_fragment' then
+          afterCommit(env,context,prior,text,nil,false)
+          return
+        end
         local whole=cand and cand.start==0 and cand._end==#raw and text==cand.text
         if whole and not vote and not retry then manual=segment.selected_index>0 end
         local elapsed=rewrite and os.time()-rewrite.time

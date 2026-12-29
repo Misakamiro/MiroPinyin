@@ -58,7 +58,11 @@ def worker(phase):
             assert e.enter('yuan','普通员工')[0]!=chosen
             # A correction inserted after the original Rime page is still a
             # deliberate choice. Never apply that vote to a different context.
-            for raw,word in [('tonfyifuwu','统一服务'),('jaige','价格')]:
+            # A clear transposition now wins. Keep testing the same word
+            # behind an omission and a valid spelling, plus the other homophone.
+            assert e.enter('jaige','请提供')[0]=='价格'
+            for raw,word in [('tonfyifuwu','统一服务'),('jage','价格'),
+                             ('jiahe','价格'),('jaige','加个')]:
                 items=e.enter(raw,'请提供')
                 assert word in items[1:], (raw,items)
                 if raw=='tonfyifuwu':

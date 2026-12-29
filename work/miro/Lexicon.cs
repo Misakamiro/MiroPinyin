@@ -74,7 +74,7 @@ public sealed partial class Manager {
         return h;
     }
 
-    void WriteUnmarked(BinaryWriter output,HashSet<string> inputs){
+    void WriteUnmarked(BinaryWriter output,HashSet<string> inputs,SpellingTable shortWords){
         if(!inputs.Contains("cn_dicts/tencent")||!inputs.Contains("cn_dicts/8105"))return;
         var table=Safe("cn_dicts/tencent.dict.yaml");
         var chars=Safe("cn_dicts/8105.dict.yaml");
@@ -126,6 +126,7 @@ public sealed partial class Manager {
             }
             if(spelling.Length is <5 or >36)continue;
             var key=spelling.ToString();
+            if(word.Length==5)shortWords.AddExtension(key);
             var row=key+":"+word+"\n";
             int head=RecoveryBucket(key,false),tail=RecoveryBucket(key,true);
             (rows[head]??=[]).Add(row);
@@ -144,12 +145,13 @@ public sealed partial class Manager {
         offsets[^1]=checked((int)output.BaseStream.Position);
         output.BaseStream.Position=startTable;
         foreach(int offset in offsets)output.Write(offset);
+        output.BaseStream.Position=output.BaseStream.Length;
     }
 
     internal void BuildLexicon() {
         var dict=Safe("rime_ice.dict.yaml");
         if(!File.Exists(dict))throw new InvalidDataException("缺少主词典。");
-        var groups=new List<(int Weight,string Row)>?[Buckets*2];
+        var groups=new List<(int Weight,string Row,bool Public)>?[Buckets*2];
         int pairs=0;
         var inputs=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var line in File.ReadLines(dict)) {
@@ -159,6 +161,10 @@ public sealed partial class Manager {
             if(!File.Exists(file))continue;
             bool personal=m.Groups[1].Value.StartsWith("cn_dicts/personal_")||m.Groups[1].Value=="cn_dicts/miro_microsoft";
             bool baseTable=m.Groups[1].Value=="cn_dicts/base";
+            const string prefix="cn_dicts/miro_";
+            var name=m.Groups[1].Value;
+            bool shared=baseTable||name is "cn_dicts/ext" or "cn_dicts/others" or "cn_dicts/8105" or "cn_dicts/tencent"||
+                name.StartsWith(prefix,StringComparison.Ordinal)&&Groups.ContainsKey(name[prefix.Length..]);
             foreach(var row in File.ReadLines(file,Encoding.UTF8)) {
                 if(row.Length<3||row[0]=='#')continue;
                 var fields=row.Split('\t',4);
@@ -171,8 +177,8 @@ public sealed partial class Manager {
                 if(baseTable&&fields[0].Length==2)pairs++;
                 if(fields[0].Length>2&&weight<50&&!personal&&!m.Groups[1].Value.Contains("/miro_"))continue;
                 string entry=$"{key}:{fields[0]}:{weight}:{code}\n";
-                (groups[Bucket(key,false)]??=[]).Add((weight,entry));
-                if(key.Length>=4)(groups[Bucket(key,true)]??=[]).Add((weight,entry));
+                (groups[Bucket(key,false)]??=[]).Add((weight,entry,shared));
+                if(key.Length>=4)(groups[Bucket(key,true)]??=[]).Add((weight,entry,shared));
             }
             Cancel.ThrowIfCancellationRequested();
         }
@@ -181,20 +187,26 @@ public sealed partial class Manager {
         try {
             using(var output=new BinaryWriter(new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))) {
                 output.Write("MLEX15\n"u8);
+                var shortWords=new SpellingTable();
                 var offsets=new int[groups.Length+1];
                 output.BaseStream.Position+=4*offsets.Length;
                 for(int i=0;i<groups.Length;i++) {
                     offsets[i]=checked((int)output.BaseStream.Position);
                     if(groups[i] is not {} group)continue;
-                    foreach(var entry in group.OrderByDescending(e=>e.Weight).Distinct())
-                        output.Write(Encoding.UTF8.GetBytes(entry.Row));
+                    foreach(var entry in group.OrderByDescending(e=>e.Weight).DistinctBy(e=>e.Row)){
+                        var row=Encoding.UTF8.GetBytes(entry.Row);
+                        output.Write(row);
+                        if(i<Buckets)shortWords.Add(row,entry.Weight,entry.Public);
+                    }
                     groups[i]=null;
                 }
                 offsets[^1]=checked((int)output.BaseStream.Position);
                 output.BaseStream.Position=7;
                 foreach(var pos in offsets)output.Write(pos);
                 output.BaseStream.Position=offsets[^1];
-                WriteUnmarked(output,inputs);
+                WriteUnmarked(output,inputs,shortWords);
+                Cancel.ThrowIfCancellationRequested();
+                shortWords.Write(output);
                 output.Flush();
             }
             using(var check=new BinaryReader(File.OpenRead(tmp))) {
@@ -205,9 +217,8 @@ public sealed partial class Manager {
                     if(n<last||n>check.BaseStream.Length)throw new InvalidDataException("索引损坏");
                     last=n;
                 }
-                if(last<check.BaseStream.Length){
-                    check.BaseStream.Position=last;
-                    if(!check.ReadBytes(6).AsSpan().SequenceEqual("RLEX1\n"u8))throw new InvalidDataException("补充索引头无效");
+                check.BaseStream.Position=last;
+                if(last<check.BaseStream.Length&&check.ReadBytes(6).AsSpan().SequenceEqual("RLEX1\n"u8)){
                     last=checked(last+6+4*(RecoveryBuckets+1));
                     for(int i=0;i<=RecoveryBuckets;i++){
                         int pos=check.ReadInt32();
@@ -215,9 +226,12 @@ public sealed partial class Manager {
                         last=pos;
                     }
                 }
-                if(last!=check.BaseStream.Length)throw new InvalidDataException("索引不完整");
+                if(last<check.BaseStream.Length){
+                    check.BaseStream.Position=last;
+                    SpellingTable.Verify(check);
+                }
             }
-            File.Move(tmp,dest,true);
+            ReplaceStaged(tmp,dest);
         }finally{File.Delete(tmp);}
     }
 }
