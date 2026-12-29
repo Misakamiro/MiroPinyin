@@ -158,6 +158,41 @@ def measure():
 
 def main():
     global cases
+    if '--recall' in sys.argv:
+        def after(code,left,raw):
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+            words=enter(code)
+            assert left in words,(code,words)
+            keypress(str(words.index(left)+1))
+            assert commit()==left
+            return enter(raw,left)
+
+        assert '辑' not in enter('ji','专'), 'Do not invent a confirmed chunk'
+        items=after('zhuan','专','ji')
+        assert items[:3]==['级','集','几'] and items[3:].count('辑')==1,items
+        keypress(str(items.index('辑')+1))
+        assert commit()=='辑'
+        assert enter('ji','专')[0]=='辑','Remember an explicit selection even outside the old page'
+        assert enter('ji','专。')[0]!='辑'
+        assert enter('ji','别的前文')[0]!='辑'
+        items=after('zhuan','专','ji')
+        assert items[0]!='辑','Reset the temporary choice on a focus change'
+        assert '辑' not in enter('j','专')
+        assert '辑' not in enter('ji','别的前文')
+        assert '辑' not in enter('ji','专。')
+        api.RimeSetOption(session,b'miro_local_context',0)
+        assert '辑' not in enter('ji','专')
+        for code,left,raw,word in [('gao','高','zhi','质'),('xi','喜','ju','剧'),
+                                   ('zunzhao','遵照','zhi','执')]:
+            items=after(code,left,raw)
+            assert word in items and len(items)<=7 and items.count(word)==1,(left,raw,items)
+            keypress(str(items.index(word)+1))
+            assert commit()==word
+        items=after('weisheng','卫生','ji')
+        assert '机' in items,'Keep another valid continuation in the last slot'
+        print('PASS exact single-character recall after a confirmed segment')
+        return
     if '--continuation' in sys.argv:
         def property_value(name):
             value=ct.create_string_buffer(1024)

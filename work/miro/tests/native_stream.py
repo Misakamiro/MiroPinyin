@@ -103,6 +103,7 @@ if __name__ == '__main__':
                   'ni:你 zhidao:知道 juti:具体 dizhi:地址 ma:吗','lianxiang:联想 de:的 diannao:电脑 shi:是',
                   'can:餐 guan:馆','zhuanke:专科 yi:医 yuan:院',
                   'wode:我的 fuqin:父亲 huaiyi:怀疑 ziji:自己 dele:得了 tongfe:痛风',
+                  'zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',
                   'xitong:系统 huifu:恢复 !!huifu:回复 .xitong:系统 huifu:回复',
                   'xitong:系统 huifu:恢复',
                   'jiudian:酒店 fangfei:房费 dyoqian<<<<<<uoqian:多钱 .jiudian:酒店 fangfei:房费 dyoqian:多钱',
@@ -122,6 +123,8 @@ if __name__ == '__main__':
         assert report['scenes'][3][-1]['items'][:3]==list('他她它')
         assert report['scenes'][-1][-1]['items'][0]=='潾',report['scenes'][-1]
         if args.selection!='space':
+            repeated=report['scenes'][-7]
+            assert repeated[-1]['items'][0]==repeated[-1]['actual']=='辑',repeated
             for seq in report['scenes'][-5:-1]:
                 assert seq[-1]['items'][0]==seq[-1]['actual']==seq[-1]['goal'],seq
             assert report['stats']['complete']==len(prompts),report['scenes']

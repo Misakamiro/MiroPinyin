@@ -121,6 +121,55 @@ function M.contains(env,key,word)
   return bucket(env,key,false):find("\n"..key..":"..word..":",1,true)~=nil
 end
 
+-- The next character can start a longer word. Use only the frequent
+-- rows in a bucket already read for this spelling, with exact syllable
+-- boundaries on both sides of the confirmed text.
+local function continuationHead(block,code,left,raw)
+  local needle="\n"..code..raw
+  local start=#code+#left/3+1
+  local pos,weights=1,nil
+  for i=1,20 do
+    local _,at=block:find(needle,pos,true)
+    if not at then break end
+    pos=at+1
+    local word,n,reading=block:match("^[a-z]*:([^:\n]+):(%d+):([a-z ]+)\n",pos)
+    if word and word:sub(1,#left)==left and #word>=#left+3 and
+       reading:sub(start-1,start-1)==" " and reading:sub(start,start+#raw-1)==raw and
+       (#reading==start+#raw-1 or reading:sub(start+#raw,start+#raw)==" ") and
+       reading:sub(1,start-2):gsub(" ","")==code then
+      local char=word:sub(#left+1,#left+3)
+      weights=weights or {}
+      weights[char]=math.max(weights[char] or 0,tonumber(n))
+    end
+  end
+  if not weights then return end
+  local best,score,runner=nil,0,0
+  for char,n in pairs(weights) do
+    if n>score then best,score,runner=char,n,score
+    elseif n>runner then runner=n end
+  end
+  if not best or score==runner or score<(#left==3 and 3000 or 100) then return end
+  if score<2*runner and score<120000 then return end
+  return best,weights
+end
+
+function M.recall(env,raw,prior,confirmed)
+  if not env.offsets or not syllables[raw] then return end
+  for code,left in confirmed:gmatch("([a-z]+):([^|]+)|") do
+    if prior:sub(-#left)==left then
+      local block=env.cache[bin(code..raw,false)]
+      if block then
+        local char,weights=continuationHead(block,code,left,raw)
+        if char then
+          local sounds=readings[char:sub(1,2)]
+          if sounds and sounds:find(char..raw.." ",1,true) then return char,weights end
+          return
+        end
+      end
+    end
+  end
+end
+
 local function recoveryRange(env,raw,size,side)
   local id=size*2+side
   for j=1,math.min(6,math.floor((size-1)/2)) do

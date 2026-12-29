@@ -198,6 +198,12 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   if prior~='' and #raw<=16 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
     topic=topics[raw] and preference(raw,prior,env,seen)
     local candidate=seen[recent]
+    if explicit and not candidate and #recent==3 and lattice.learnedReading(raw,recent)==raw then
+      local chosen=Candidate('miro_context',0,#raw,recent,'')
+      chosen.preedit=raw
+      table.insert(top,1,chosen)
+      return true
+    end
     if candidate and candidate.start==0 and candidate.type~='completion' and (not topic or explicit) then
       habit=recent
     end
@@ -443,6 +449,31 @@ local function offerPrefix(top,raw,hints,protected,state)
   end
 end
 
+-- Fill at most the last slot on the first page. Only consume the
+-- iterator up to that page, and keep personal or competing entries.
+local function recall(top,env,raw,prior,confirmed,nextItem)
+  local page=math.min(9,env.engine.schema.page_size or 7)
+  if page<4 then return end
+  local char,supported=lattice.recall(env,raw,prior,confirmed)
+  if not char then return end
+  local seen={}
+  for i=1,page do
+    if not top[i] and nextItem then top[i]=nextItem() end
+    local item=top[i]
+    if not item or item.text==char or seen[item.text] then return end
+    seen[item.text]=true
+  end
+  local last=top[page]
+  local kind=last:get_genuine().type
+  if supported[last.text] or (kind~='phrase' and kind~='sentence' and kind~='completion') then return end
+  -- A shorter overlap may have its own continuations (那你 + 知 → 你知道).
+  local links=env.pairs[last.text]
+  if links and links:find('|'..prior:sub(-3)..last.text..'=',1,true) then return end
+  local extra=Candidate('miro_recall',0,#raw,char,'')
+  extra.preedit=raw
+  table.insert(top,page,extra)
+end
+
 function M.func(input,env)
   local ctx=env.engine.context
   local raw=ctx.input
@@ -596,6 +627,10 @@ function M.func(input,env)
     end
     if top[1] and hints~='' and not retry and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
       offerPrefix(top,raw,hints,protected or explicit,state)
+    end
+    if #raw>=2 and #raw<=6 and prior~='' and not retry and not env.acronyms[raw] and
+       ctx:get_property('miro_edit')=='' then
+      recall(top,env,raw,prior,ctx:get_property('miro_preceding'),#top>=limit and nextItem)
     end
     for _,cand in ipairs(top) do
       if not emitted[cand.text] then emitted[cand.text]=true yield(retry and tentative(cand,raw) or cand) end

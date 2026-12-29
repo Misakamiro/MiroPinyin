@@ -137,6 +137,7 @@ Invoke-Check 'spelling memory' {
 Invoke-Check 'personal priority' { Run-Py @($suite,'--isolated','--priority') }
 Invoke-Check 'reranking policy' { Run-Py @($suite,'--isolated','--rank-policy') }
 Invoke-Check 'single-character context' { Run-Py @($suite,'--isolated','--single-context') }
+Invoke-Check 'single-character recall' { Run-Py @($suite,'--isolated','--recall') }
 Invoke-Check 'field history' { Run-Py @("$PSScriptRoot/context_history.py") }
 Invoke-Check 'words' {
     Run-Py @($suite,'--words')
