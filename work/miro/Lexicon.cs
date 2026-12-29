@@ -13,6 +13,16 @@ public sealed partial class Manager {
     const string PersonalTranslator="lua_translator@*miro";
     const string PersonalPosition="engine/translators/@before 1";
     internal void ConfigureTranslators(JsonObject patch,bool smart,string? source=null) {
+        // Four vowel runs plus an internal initial that cannot form full
+        // pinyin. Keep valid zh/ch/sh, ng and all short spellings eligible.
+        const string path="translator/disable_user_dict_for_patterns/+";
+        const string mixed=@"^(?=[a-z]{10,}$)(?=[^aeiouv]*[aeiouv]+(?:[^aeiouv]+[aeiouv]+){3})[a-z]*"+
+            @"(?:[bdfhjklmpqtwxy][b-df-hj-np-tw-z]|[zcs][b-dfgj-np-tw-z]|(?<!n)g[b-df-hj-np-tw-z])[a-z]*$";
+        if(patch[path] is JsonArray rules){
+            foreach(var rule in rules.Where(x=>x?.ToString()==mixed).ToArray())rules.Remove(rule);
+            if(smart)rules.Add(mixed);
+            else if(rules.Count==0)patch.Remove(path);
+        }else if(smart&&!patch.ContainsKey(path))patch[path]=new JsonArray(mixed);
         const string mine="lua_translator@*miro_gc";
         const string prefix="engine/translators/@";
         if(patch[PersonalPosition]?.ToString()==PersonalTranslator)patch.Remove(PersonalPosition);

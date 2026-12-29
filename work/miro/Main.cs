@@ -297,13 +297,21 @@ static class Program {
                     test.Apply(opt).GetAwaiter().GetResult();
                     var smartPatch=Manager.ReadPatch(Path.Combine(test.Root,"rime_ice.custom.yaml"));
                     if(smartPatch["miro/neural"]?.GetValue<bool>()!=true)throw new Exception("Missing smart model request");
+                    const string patterns="translator/disable_user_dict_for_patterns/+";
+                    var guard=smartPatch[patterns]?.AsArray().Single()?.ToString()??throw new Exception("Missing mixed spelling rule");
+                    if(!Regex.IsMatch("zhaozhemchongzhixiaqu",guard)||Regex.IsMatch("zhaozhemechongzhixiaqu",guard)||
+                       Regex.IsMatch("shanghaigs",guard)||Regex.IsMatch("shurufa",guard)||Regex.IsMatch("zhongguorenshou",guard))
+                        throw new Exception("Unexpected mixed spelling scope");
                     if(smartPatch["engine/filters/+"]!.AsArray().Count(x=>x?.ToString()=="lua_filter@*miro_rank")!=1)throw new Exception("duplicate ranker");
                     if(smartPatch["engine/translators/@before 1"]?.ToString()!="lua_translator@*miro"||
                        smartPatch["engine/translators/+"]!.AsArray().Any(x=>x?.ToString()=="lua_translator@*miro")||
                        !smartPatch.Any(x=>x.Value?.ToString()=="lua_translator@*miro_gc"))throw new Exception("personal translator order");
+                    smartPatch[patterns]!.AsArray().Add("^custom$");
+                    test.ConfigureTranslators(smartPatch,false);
+                    if(smartPatch[patterns]?.AsArray().Single()?.ToString()!="^custom$")throw new Exception("User rule removed");
                     opt.Smart=false;test.Apply(opt).GetAwaiter().GetResult();
                     var light=File.ReadAllText(Path.Combine(test.Root,"rime_ice.custom.yaml"));
-                    if(light.Contains("miro_rank")||light.Contains("miro_next"))throw new Exception("light mode");
+                    if(light.Contains("miro_rank")||light.Contains("miro_next")||light.Contains(patterns))throw new Exception("light mode");
                     opt.Smart=true;test.Apply(opt).GetAwaiter().GetResult();
                 }
                 File.WriteAllText(Path.Combine(Environment.CurrentDirectory,"sandbox.txt"),dir);

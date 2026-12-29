@@ -26,7 +26,7 @@ function M.forget()
   keyStart=nil
   for env in pairs(sessions) do
     env.previous,env.exact,env.prefixRaw,env.graph={},{},nil,nil
-    env.resolver=nil
+    env.resolver,env.wordResolver=nil,nil
   end
 end
 local function bin(key,suffix)
@@ -740,6 +740,15 @@ local function extend(graph,raw,last)
   for start=math.max(0,last-6),last-1 do
     local code=raw:sub(start+1,last)
     if graph[start].valid and prefixes[code] then paths.open=true end
+    -- Prefer fewer initials, then fewer syllables. Keep initials separate
+    -- from spelling edits and share the incremental graph across keys.
+    if last<=48 and graph[start].mix then
+      local cost=syllables[code] and 1 or
+                 ((#code==1 and prefixes[code] or code:match("^[zcs]h$")) and 49)
+      if cost and (not paths.mix or graph[start].mix+cost<paths.mix) then
+        paths.mix,paths.part=graph[start].mix+cost,code
+      end
+    end
     if syllables[code] then
       if graph[start].valid then paths.valid=true end
       for _,prev in ipairs(graph[start]) do insertPath(paths,prev,code,start,last,0) end
@@ -775,7 +784,7 @@ function M.track(env,raw)
     env.prefixRaw,env.graph=nil,nil
     return
   end
-  local graph=env.graph or {[0]={{score=0,changes=0},valid=true}}
+  local graph=env.graph or {[0]={{score=0,changes=0},valid=true,mix=0}}
   local common=math.min(#raw,#last)
   while common>0 and raw:sub(1,common)~=last:sub(1,common) do common=common-1 end
   for i=common+1,#last do graph[i]=nil end
@@ -841,19 +850,21 @@ function M.tail(env,raw,first,seen,started)
   return finishSyllable(env,raw,seen)
 end
 
-local function translate(env,code)
-  if not env.resolver then
+local function translate(env,code,wordOnly)
+  local resolver=wordOnly and "wordResolver" or "resolver"
+  if not env[resolver] then
     local schema=Schema(env.engine.schema.schema_id)
     schema.config:set_bool("translator/enable_user_dict",false)
     schema.config:set_bool("translator/enable_completion",false)
-    env.resolver=Component.Translator(env.engine,schema,"translator","script_translator")
+    if wordOnly then schema.config:set_bool("translator/enable_sentence",false) end
+    env[resolver]=Component.Translator(env.engine,schema,"translator","script_translator")
   end
   local segment=Segment(0,#code)
   segment.tags=Set{"abc"}
-  local query=env.resolver:query(code,segment)
+  local query=env[resolver]:query(code,segment)
   if not query then return end
   for cand in query:iter() do
-    if cand.start==0 and cand._end==#code and cand.type~="completion" then return cand.text end
+    if cand.start==0 and cand._end==#code and cand.type~="completion" then return cand.text,cand.type end
     break
   end
 end
@@ -927,6 +938,190 @@ function M.bridge(env,raw,prior,confirmed,seen,first)
     if hit[1]==word and hit[2]*4>=current then return word end
   end
 end
+local function mixedParts(graph,pos)
+  local parts,short,consecutive={},0,false
+  while pos>0 do
+    local code=graph[pos].part
+    if not code then return end
+    if not syllables[code] then
+      short=short+1
+      if parts[1] and not syllables[parts[1]] then consecutive=true end
+    end
+    table.insert(parts,1,code)
+    pos=pos-#code
+  end
+  if short<=5 and #parts>=short+2 then return parts,short,consecutive end
+end
+
+local function soundOf(char,part)
+  local bin=readings[char:sub(1,2)]
+  if not bin then return end
+  if syllables[part] then return bin:find(char..part.." ",1,true) and part end
+  return bin:match(char.."("..part.."[a-z]*) ")
+end
+
+local function fits(part,code)
+  return part==code or not syllables[part] and code:sub(1,#part)==part
+end
+
+-- Read a bounded number of public entries around an abbreviated run.
+-- Two matching ends can support different words between them.
+local function around(env,parts,start,at)
+  local prefix=table.concat(parts,"",start,at)
+  if #prefix<3 then return end
+  local block=bucket(env,prefix,false)
+  local needle="\n"..prefix
+  local pos,best,quality=1,nil,0
+  for n=1,112 do
+    local _,last=block:find(needle,pos,true)
+    if not last then break end
+    pos=last+1
+    local text,w,reading=block:match("^[a-z]*:([^:\n]+):(%d+):([a-z ]+)",pos)
+    if not w or tonumber(w)<100 then break end
+    if #text>=(at-start+1)*3 then
+      local sounds={}
+      for code in reading:gmatch("[a-z]+") do sounds[#sounds+1]=code end
+      local head,tail=0,0
+      while head<#sounds and parts[start+head] and fits(parts[start+head],sounds[1+head]) do head=head+1 end
+      if start+head>at and #sounds*3==#text then
+        while tail<2 and head+tail+1<#sounds and start+head+tail<#parts and
+              fits(parts[#parts-tail],sounds[#sounds-tail]) do tail=tail+1 end
+        if tail<2 then tail=0 end
+        local strength=(head+tail)*4+math.log(tonumber(w))
+        if strength>quality then
+          best={word=text,sounds=sounds,head=head,tail=tail,weight=tonumber(w)}
+          quality=strength
+        end
+      end
+    end
+  end
+  return best
+end
+
+-- A native phrase can resolve consecutive initials against the next one
+-- or two syllables. Never trust a sentence that split the anchor again.
+local function fragment(env,parts,at)
+  local last=at
+  while parts[last+1] and not syllables[parts[last+1]] do last=last+1 end
+  local stop=last
+  while stop<last+2 and syllables[parts[stop+1]] do stop=stop+1 end
+  if last==at and stop==last then return end
+  for n=1,2 do
+    local code=table.concat(parts,"",at,stop)
+    local ok,text,kind=pcall(translate,env,code,true)
+    if not ok then env.unsupported=true return end
+    if kind=="phrase" and #text==3*(stop-at+1) then
+      local sounds={}
+      for i=at,stop do
+        local c=text:sub((i-at)*3+1,(i-at)*3+3)
+        local sound=soundOf(c,parts[i])
+        if not sound then return end
+        sounds[#sounds+1]=sound
+      end
+      return {word=text,sounds=sounds,head=#sounds,tail=0,weight=3000,phrase=true}
+    end
+    if stop==last or last==at then return end
+    stop=last
+  end
+end
+
+function M.mixed(env,raw,first,topics)
+  if not env.offsets or env.unsupported or not env.graph then return end
+  local state=env.graph[#raw]
+  local kind=first:get_genuine().type
+  if not state or first._end~=#raw or kind~="sentence" and kind~="user_phrase" then return end
+  if state.valid and #raw<14 then return end
+  local parts,short,multiple=mixedParts(env.graph,#raw)
+  if not parts then return end
+  state.longMixed=short>0 and #parts>=5 and #raw>=10 and state.broken~=nil
+  local spelling,letters,original={},{},{}
+  local split=#first.text>#parts*3
+  if not split and not state.broken and not state.valid then return end
+  local solid,groups=false,0
+  local pos,idx=1,1
+  for s in (first.preedit or ""):gmatch("[a-z]+") do
+    original[pos]={s,first.text:sub(idx,idx+2)}
+    pos,idx=pos+#s,idx+3
+  end
+  if idx~=#first.text+1 or pos~=#raw+1 then return end
+  local frame=false
+  if short==0 then
+    if #parts<6 or split or #first.text~=#parts*3 then return end
+    local hit=around(env,parts,1,3)
+    if not hit or hit.tail==0 or hit.head<3 then return end
+    for i=1,hit.head do letters[i]=hit.word:sub(3*i-2,3*i) end
+    for i=1,hit.tail do letters[#parts-i+1]=hit.word:sub(-3*i,-3*i+2) end
+    frame=true
+  end
+  pos=1
+  for i,part in ipairs(parts) do
+    if syllables[part] then
+      spelling[i]=part
+    elseif not spelling[i] then
+      local hit,from
+      if i>1 and syllables[parts[i-1]] then
+        from=i>2 and syllables[parts[i-2]] and i-2 or i-1
+        hit=around(env,parts,from,i)
+        if not hit and from==i-2 then from=i-1 hit=around(env,parts,from,i) end
+      end
+      local single=syllables[parts[i+1]] and original[pos] and original[pos][1]==part
+      if split and not single and not spelling[i+1] and (not hit or hit.tail==0 and (hit.head<=i-from+1 or from==i-1 and not syllables[parts[i+1]])) then
+        local phrase=fragment(env,parts,i)
+        if phrase then
+          hit,from=phrase,i
+        end
+      end
+      if hit and single and hit.tail==0 and hit.head<#hit.sounds and from+hit.head-1==i and
+         hit.word:sub(hit.head*3-2,hit.head*3)~=original[pos][2] then hit=nil end
+      if hit and (hit.weight>=3000 or hit.tail>0 or hit.head>=3) then
+        if hit.head>=3 then
+          groups=groups+1
+          if multiple and (hit.head>=5 or groups>=2 and hit.weight>=1000) then solid=true end
+        end
+        for j=1,hit.head do
+          if spelling[from+j-1] and spelling[from+j-1]~=hit.sounds[j] then break end
+          spelling[from+j-1]=hit.sounds[j]
+          if hit.tail>0 or hit.phrase and hit.head>=3 or (from==1 and hit.head>=3) then letters[from+j-1]=hit.word:sub(j*3-2,j*3) end
+        end
+        for j=1,hit.tail do
+          spelling[#parts-j+1]=hit.sounds[#hit.sounds-j+1]
+          letters[#parts-j+1]=hit.word:sub(-3*j,-3*j+2)
+          frame=true
+        end
+      elseif original[pos] and original[pos][1]==part then
+        spelling[i]=soundOf(original[pos][2],part)
+      end
+      if frame and syllables[parts[i-1]] and spelling[i+1] then
+        local prefix=parts[i-1]..part
+        local match
+        for code in pairs(topics) do
+          local tail=code:sub(#parts[i-1]+1)
+          if code:sub(1,#prefix)==prefix and syllables[tail] then
+            if match then match=nil break end
+            match=tail
+          end
+        end
+        if match then spelling[i],letters[i-1],letters[i]=match,nil,nil end
+      end
+      if not spelling[i] then return end
+    end
+    pos=pos+#part
+  end
+  if not split and not frame and groups==0 then return end
+  local ok,text=true,first.text
+  if short>0 then ok,text=pcall(translate,env,table.concat(spelling)) end
+  if not ok then env.unsupported=true return end
+  if not text or #text~=#parts*3 then return end
+  for i,code in ipairs(spelling) do
+    local ch=letters[i] or text:sub(i*3-2,i*3)
+    if not soundOf(ch,code) then return end
+    letters[i]=ch
+  end
+  -- A nasal ending may instead be a real initial (na n z dao).
+  if #first.text==#parts*3+3 and first.preedit:match("[aeiou] [ng] ") then split=false end
+  return letters,spelling,table.concat(parts," "),frame or kind~="user_phrase" and (split or solid)
+end
+
 function M.sentence(env,raw,first)
   if env.prefixRaw~=raw or not env.graph or env.unsupported or #raw<13 then return end
   local paths=env.graph[#raw]

@@ -175,6 +175,66 @@ local function continuation(env,raw,prior,first,seen,ctx)
   return best
 end
 
+local function mixed(top,env,raw,prior)
+  local letters,spelling,display,strong=lattice.mixed(env,raw,top[1],topics)
+  if not letters then
+    -- The user can confirm the opening words before typing the rest.
+    -- Keep the same choice of homophones on a complete continuation.
+    local first=top[1]
+    local kind=first:get_genuine().type
+    if prior=='' or first._end~=#raw or kind~='sentence' and kind~='user_phrase' then return end
+    display=first.preedit or ''
+    local a,b=display:match('^([a-z]+) ([a-z]+) ')
+    if not b or not topics[a..b] or display:gsub(' ','')~=raw then return end
+    letters={first.text:sub(1,3),first.text:sub(4,6),first.text:sub(7)}
+    spelling,strong={a,b},true
+  end
+  local text=table.concat(letters)
+  -- A dictionary phrase can support the original boundary even when
+  -- an initial also fits the neighbouring syllable.
+  if strong and #top[1].text==#text+3 then
+    for i=2,#top do
+      local cand=top[i]
+      if #cand.text>=9 and cand._end<#raw and cand:get_genuine().type=="phrase" then
+        if text:sub(1,#cand.text)==cand.text then break end
+        if top[1].text:sub(1,#cand.text)==cand.text then strong=false break end
+      end
+    end
+  end
+  local alternate
+  for i=1,#spelling-1 do
+    local pair=spelling[i]..spelling[i+1]
+    local current=letters[i]..letters[i+1]
+    if topics[pair] and topics[pair][current] then
+      local before,after=table.concat(letters,"",1,i-1),table.concat(letters,"",i+2)
+      local wanted=preference(pair,prior..before,env,topics[pair]) or preference(pair,after,env,topics[pair])
+      for other in pairs(topics[pair]) do
+        if other~=current and (not wanted or other==wanted or wanted==current) and
+           lattice.learnedReading(pair,other)==pair then
+          if alternate then alternate=nil break end
+          alternate=before..other..after
+          if wanted==other then text,alternate=alternate,text break end
+        end
+      end
+      break
+    end
+  end
+  if text==top[1].text and not alternate then return end
+  local function add(word,slot)
+    local cand=Candidate('miro_suggestion',0,#raw,word,'')
+    cand.preedit=display
+    table.insert(top,math.min(slot,#top+1),cand)
+  end
+  -- Keep both existing typo repairs in the first three positions.
+  local repairs=top[2] and top[3] and top[2].type=='miro_suggestion' and top[3].type=='miro_suggestion'
+  if text~=top[1].text then
+    if repairs and strong then table.insert(top,3,table.remove(top,1)) end
+    add(text,strong and 1 or repairs and 4 or 2)
+  end
+  if alternate and alternate~=top[1].text then add(alternate,repairs and 4 or strong and 2 or 3) end
+  return strong
+end
+
 local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   local ctx=env.engine.context
   local started=os.clock()
@@ -520,7 +580,7 @@ function M.func(input,env)
   head=head and head:match('|'..raw:sub(1,4)..'=([^|]+)')
   tail=tail and tail:match('|'..raw:sub(-4)..'=([^|]+)')
   if prior~='' then prior=prior:gsub('^.*[,.!?;\r\n]',''):gsub('^.*。',''):gsub('^.*！',''):gsub('^.*？',''):gsub('^.*；',''):gsub('^.*，',''):gsub('^.*、','') end
-  if not retry and not env.acronyms[raw] and not head and not tail and not topics[raw] and raw~="nihao" and prior=="" and not assist.possible(env,raw) and (#raw>10 or not env.abbrev[raw:sub(1,2)]) and (not env.offsets or (#raw>12 and not raw:match("[aeiouvng]$"))) then
+  if not retry and not env.acronyms[raw] and not head and not tail and not topics[raw] and raw~="nihao" and prior=="" and not assist.possible(env,raw) and (#raw>10 or not env.abbrev[raw:sub(1,2)]) and (not env.offsets or (#raw>12 and not raw:match("[aeiouvng]$") and not (state and state.broken and #raw<=48))) then
     for cand in distinct(input) do yield(cand) end
     return
   end
@@ -539,6 +599,7 @@ function M.func(input,env)
   end
   local nextItem=distinct(input)
   local function flush()
+    local initial=top[1]
     local protected,alternative
     if offset==0 then
       protected,alternative=rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
@@ -627,6 +688,19 @@ function M.func(input,env)
     end
     if top[1] and hints~='' and not retry and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
       offerPrefix(top,raw,hints,protected or explicit,state)
+    end
+    -- Keep verified spelling repairs and manual selections ahead of an
+    -- alternative reading of a consonant as an intentional initial.
+    if initial and top[1]==initial and offset==0 and #raw>=8 and #raw<=48 and not explicit and
+       not retry and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
+      if mixed(top,env,raw,prior) then ctx:set_property("miro_span","") end
+      -- A generated sentence accepted with Space must not become a
+      -- permanent expansion of ambiguous initials. Leave real words alone.
+      if state and state.longMixed and top[1]==initial and initial._end==#raw and
+         #initial.text>12 and initial:get_genuine().type=='sentence' then
+        top[1]=Candidate('miro_context',0,#raw,initial.text,initial.comment)
+        top[1].preedit=initial.preedit
+      end
     end
     if #raw>=2 and #raw<=6 and prior~='' and not retry and not env.acronyms[raw] and
        ctx:get_property('miro_edit')=='' then

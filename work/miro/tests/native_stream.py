@@ -103,6 +103,9 @@ if __name__ == '__main__':
                   'ni:你 zhidao:知道 juti:具体 dizhi:地址 ma:吗','lianxiang:联想 de:的 diannao:电脑 shi:是',
                   'can:餐 guan:馆','zhuanke:专科 yi:医 yuan:院',
                   'wode:我的 fuqin:父亲 huaiyi:怀疑 ziji:自己 dele:得了 tongfe:痛风',
+                  'zhaozhemchongzhixiaqu:照这么重置下去','zhaozhemchongzhixiaqu:照这么充值下去',
+                  'zhaozhmchongzhixiaqu:照这么重置下去','zhaozhemchongzxq:照这么重置下去',
+                  'zhaozhem:照这么 chongzhixiaqu:重置下去','yue:余额 zhaozhemchongzhixiaqu:照这么充值下去',
                   'zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',
                   'xitong:系统 huifu:恢复 !!huifu:回复 .xitong:系统 huifu:回复',
                   'xitong:系统 huifu:恢复',
@@ -112,7 +115,8 @@ if __name__ == '__main__':
     elif args.mode=='smoke':
         prompts=['zhengzai:正在 da:打 zhed:这段','ni:你 kan:看 zhed:这都',
                  'jiqiren:机器人 deng:等 zhineng:智能','mima:密码 chongzhi:重置',
-                 'pinyin:拼音 shuru:输入法','toruu:投入','jijuffazhan:集聚发展']
+                 'pinyin:拼音 shuru:输入法','toruu:投入','jijuffazhan:集聚发展',
+                 'zhaozhemchongzhixiaqu:照这么重置下去']
     favorites='潾\tlin\t10\n' if args.mode=='choices' else ''
     report=replay(binary,lab,args.probe.resolve(),prompts,args.model,args.mode=='notifications',args.selection,favorites)
     print(args.mode,report['stats'])

@@ -20,6 +20,19 @@ def worker(phase):
         e.api.RimeSetProperty(e.session,name,value.encode())
 
     try:
+        if phase=='mixed':
+            assert e.enter('gongsyemeishuo')[0]=='公司也没说'
+            e.keypress(' ')
+            assert e.commit()=='公司也没说'
+            e.enter('gongsiyemeishuo')
+            assert '公司也没说:user_phrase' not in prop(b'test_types')
+            e.keypress(' ')
+            assert e.commit()=='公司也没说'
+            e.enter('gongsiyemeishuo')
+            assert '公司也没说:user_phrase' in prop(b'test_types'),'Full spelling must still learn'
+            e.enter('gongsyemeishuo')
+            assert '公司也没说:user_phrase' not in prop(b'test_types'),'Mixed spelling read the user dictionary'
+            return
         if phase=='page':
             # Keep Rime's separate user dictionary from masking a missed
             # short-term selection at the end of the visible page.
@@ -111,7 +124,7 @@ if __name__=='__main__':
   for i,v in ipairs(top) do kinds[i]=v.text..":"..v:get_genuine().type end
   ctx:set_property('test_types',table.concat(kinds,"|"))
 '''+start),'utf8')
-            for phase in ('once','repeat','final'):
+            for phase in ('once','repeat','final','mixed'):
                 subprocess.run([sys.executable,'-B','-X','utf8',__file__,phase],
                                env=dict(os.environ,MIRO_LAB=str(clone)),check=True)
             schema=clone/'build/rime_ice.schema.yaml'

@@ -158,6 +158,56 @@ def measure():
 
 def main():
     global cases
+    if '--mixed-spelling' in sys.argv:
+        # Verify these boundaries before any deliberate selection changes Rime's history.
+        for code,goal in [('meihshuodezhongdian','美好生活的重点'),('hengxingweinifwu','很高兴为你服务')]:
+            items=enter(code)
+            assert items[0]==goal,(code,items)
+        raw='zhaozhemchongzhixiaqu'
+        reset='照这么重置下去'
+        pay='照这么充值下去'
+        for code in (raw,'zhaozhmchongzhixiaqu','zhaozhemchongzhixq','zhaozhemchongzxq',
+                     'zhaozhemechongzhixiaqu'):
+            items=enter(code)
+            assert items[0]==reset and pay in items,(code,items)
+            assert items.count(reset)==items.count(pay)==1
+            context=Context(ct.sizeof(Context)-4)
+            assert api.RimeGetContext(session,ct.byref(context))
+            try:
+                preedit=context.f.decode()
+                assert preedit.replace(' ','')==code,preedit
+                if code==raw:
+                    assert preedit=='zhao zhe m chong zhi xia qu',preedit
+            finally:
+                api.RimeFreeContext(ct.byref(context))
+            keypress(' ')
+            assert commit()==reset
+        for prior,goal in (('设备',reset),('余额',pay),('账户余额',pay),('密码',reset)):
+            items=enter(raw,prior)
+            assert items[0]==goal,(prior,items)
+            other=pay if goal==reset else reset
+            keypress(str(items.index(other)+1))
+            assert commit()==other
+        for prefix,word in [('',reset),('余额',pay)]:
+            assert enter('zhaozhem',prefix)[0]=='照这么'
+            keypress(' ')
+            assert commit()=='照这么'
+            items=enter('chongzhixiaqu',prefix+'照这么')
+            assert items[0]==word[3:] and {'充值下去','重置下去'}<=set(items),items
+            keypress(' ')
+            assert commit()==word[3:]
+        for code,goal in [('womenjtxiawuquchifan','我们今天下午去吃饭'),
+                          ('zhaozhemfazhanxiaqu','照这么发展下去'),
+                          ('nanzdaodianhuama','那你知道电话吗'),
+                          ('baohuhezhilinl','保护和治理能力'),
+                          ('zhegesrfzhendehenhaoyong','这个输入法真的很好用'),
+                          ('zhaozhemshuo','照这么说')]:
+            items=enter(code)
+            assert items[0]==goal,(code,items)
+            keypress(' ')
+            assert commit()==goal
+        print('PASS full syllables, multiple initials, competing readings and complete commits')
+        return
     if '--recall' in sys.argv:
         def after(code,left,raw):
             api.RimeSetOption(session,b'miro_local_context',0)
