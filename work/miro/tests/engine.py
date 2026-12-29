@@ -40,10 +40,12 @@ if __name__=='__main__' and '--isolated' in sys.argv:
         if '--priority' in sys.argv:
             (lab/'miro_words.tsv').write_text('经典\tjingdian\t10\n背景\tbeijing\t100\n'
                                               '市\tshi\t100\n舍\tshe\t100\n关\tguan\t100\n充值\tchongzhi\t10\n'
-                                              '的\tde\t10\n你\tni\t100\n','utf8')
-            (lab/'miro_import_pins.tsv').write_text('时间\tshijian\n北京\tbeijing\n','utf8')
+                                              '的\tde\t10\n你\tni\t100\n重制\tchognzhi\t100\n'
+                                              '充值\tchonghzi\t10\n','utf8')
+            (lab/'miro_import_pins.tsv').write_text('时间\tshijian\n北京\tbeijing\n汇付\thuiffu\n','utf8')
             import time
-            (lab/'miro_choices.stats').write_text(f'1\nzhineng\t智能\t4\t0\t{int(time.time())}\n','utf8')
+            (lab/'miro_choices.stats').write_text(
+                f'1\nzhineng\t智能\t4\t0\t{int(time.time())}\nshijain\t时间\t4\t0\t{int(time.time())}\n','utf8')
         if '--learning-off' in sys.argv:
             schema=lab/'build/rime_ice.schema.yaml'
             body=schema.read_text('utf8')
@@ -215,6 +217,125 @@ def main():
             keypress(str(items.index(goal)+1))
             assert commit()==goal
         print('PASS full syllables, multiple initials, competing readings and complete commits')
+        return
+    if '--verified-choice' in sys.argv:
+        # The same wrong key can have multiple real homophones. Only use
+        # the last trusted clause, and let an explicit selection override it.
+        for code,prior,word in [('jineu','点击','进入'),('jineu','赔偿','金额'),
+                                ('tiuzi','证券','投资'),('chognzhi','手机话费','充值'),('chonghzi','设备','重置'),
+                                ('huiffu','系统','恢复'),('huiffu','收到消息','回复'),
+                                ('doujiiang','早餐','豆浆'),('shijain','突发','事件')]:
+            items=enter(code,prior)
+            assert items[0]==word and items.count(word)==1,(code,prior,items)
+            keypress(' ')
+            assert commit()==word
+        api.RimeSetOption(session,b'miro_local_context',0)
+        api.RimeSetOption(session,b'miro_local_context',1)
+        ordinary=enter('shihi')
+        items=enter('shihi','认真组织')
+        assert items[0]=='实施' and '事实' in items,items
+        # Only compare like-for-like menus. A missed search deadline
+        # changes the original alternatives as well.
+        if ordinary[:3]==items[1:4]:
+            assert set(items)==set(ordinary),(ordinary,items)
+        code='chognzhi'
+        items=enter(code,'话费')
+        assert items[0]=='充值' and '重置' in items[1:],items
+        keypress(str(items.index('重置')+1))
+        assert commit()=='重置'
+        assert enter(code,'话费')[0]=='重置'
+        assert enter(code,'余额')[0]=='充值'
+        api.RimeSetOption(session,b'miro_local_context',0)
+        assert enter(code,'话费')==enter(code,'设备')
+        api.RimeSetOption(session,b'miro_local_context',1)
+        assert enter(code,'话费。新的')==enter(code,'设备。新的')
+        assert {'进入','金额','进度'} <= set(enter('jineu'))
+        for code,goal in [('youdiabhua','有电话'),('xijuipan','喜剧片'),('fnayingdui','反应堆'),
+                          ('zhufangbtuie','住房补贴')]:
+            items=enter(code)
+            assert items[0]==goal and items.count(goal)==1,(code,items)
+            keypress(' ')
+            assert commit()==goal
+        # Start a new field before checking the original literal order.
+        # Rime also uses the just-committed words in a running field.
+        api.RimeSetOption(session,b'miro_local_context',0)
+        api.RimeSetOption(session,b'miro_local_context',1)
+        for code,goal in [('juguang','聚光'),('xiangxun','香薰'),('shuruf','输入法'),
+                          ('zhaozhem','照这么'),('cangaunde','参观的')]:
+            assert enter(code)[0]==goal,code
+        print('PASS verified whole-word corrections, contextual homophones and explicit overrides')
+        return
+    if '--repair-frequency' in sys.argv:
+        # Competing repairs with the same spelling can use frequency without
+        # guessing which of several possible spellings was intended.
+        for code,word,alt in [('degnju','灯具','等距'),('chognzhi','充值','重置'),
+                              ('chidoa','迟到','持刀')]:
+            items=enter(code)
+            assert items[0]==word and alt in items[1:] and items.count(word)==1,(code,items)
+            keypress(' ')
+            assert commit()==word
+        assert {'人杰','人皆'} <= set(enter('ernjie'))
+        assert {'以词害意','以辞害意'} <= set(enter('yiihaiyi'))
+        assert {'传达出','传达处'} <= set(enter('chuanadchu'))
+        assert enter('wenhia')[0]=='文海'
+        assert enter('yyaoqiu')[0]=='也要求'
+        api.RimeSetOption(session,b'miro_local_context',0)
+        api.RimeSetOption(session,b'miro_local_context',1)
+        assert enter('yyaoqiu')[0]=='有要求'
+        assert enter('shuruf')[0]=='输入法'
+        assert enter('pingug')[0]!='评估'
+        print('PASS unambiguous corrected readings, homophones and live prefixes')
+        return
+    if '--repair-context' in sys.argv:
+        # The full compound is in the public dictionary. Merely seeing
+        # the same characters without confirmed readings is insufficient.
+        code='shijain'
+        api.RimeSetProperty(session,b'miro_preceding',b'')
+        plain=enter(code,'历史')
+        assert plain[0]!='事件' and '事件' in plain,plain
+        api.RimeSetProperty(session,b'miro_preceding','lishi:另一|'.encode())
+        assert enter(code,'历史')[0]!='事件'
+        api.RimeSetProperty(session,b'miro_preceding','qishi:历史|'.encode())
+        assert enter(code,'历史')[0]!='事件'
+        for left,before,bad,target in [('lishi','历史',code,'事件'),('renmin','人民','yiyyuan','医院'),
+                                       ('shuru','输入','shouuji','手机'),('qinghua','清华','daxe','大学')]:
+            items=enter(left)
+            pos=items.index(before)
+            keypress(' ' if not pos else str(pos+1))
+            assert commit()==before
+            items=enter(bad,before)
+            assert items[0]==target and items.count(target)==1,(before,bad,items)
+            keypress(' ')
+            assert commit()==target
+        api.RimeSetProperty(session,b'miro_preceding','renmin:人民|'.encode())
+        assert enter('yiyan','人民')[0]=='一眼'
+        assert enter('yiyuann','人民')[0]=='医院内'
+        print('PASS confirmed compound readings, unmatched history and intact spelling')
+        return
+    if '--repair-span' in sys.argv:
+        for code,goal in [('jishuzhaii','技术债'),('yanbii','言毕'),('liubinjjie','柳斌杰'),
+                          ('gongxueyyi','工学椅'),('chongzhii','充值'),('quwi','区位')]:
+            items=enter(code)
+            assert items.count(goal)==1,(code,items)
+            index=items.index(goal)
+            _,rest=keypress(str(index+1) if index else ' ')
+            assert commit()==goal,(code,items,rest)
+        for correct,wrong,goal in [('dizhi','dizhii','地址'),('zhineng','zhinwng','智能'),
+                                  ('zhishi','zhsihi','知识'),('yizhi','yzihi','一致')]:
+            items=enter(correct)
+            pos=items.index(goal)
+            keypress(' ' if pos==0 else str(pos+1))
+            assert commit()==goal
+            items=enter(wrong)
+            pos=items.index(goal)
+            _,rest=keypress(' ' if pos==0 else str(pos+1))
+            assert commit()==goal,(wrong,items,rest)
+        for code,prefix,tail in [('nihaoma','你好','吗'),('shuruf','输入','法'),
+                                 ('pinghengg','平衡','感')]:
+            items=enter(code)
+            _,rest=keypress(str(items.index(prefix)+1))
+            assert not commit() and tail in rest,(code,rest)
+        print('PASS repeated keys in the last syllable and intentional partial commits')
         return
     if '--verified-fragments' in sys.argv:
         alternatives=enter('cangaunde')
@@ -705,7 +826,7 @@ def main():
         assert not failures,failures
         print('PASS contextual abbreviated endings, literal alternatives, neutral and competing readings')
         return
-    if '--rank-policy' in sys.argv or '--priority' in sys.argv or '--single-context' in sys.argv:
+    if any(arg in sys.argv for arg in ('--rank-policy','--priority','--single-context','--repair-model')):
         def pool(raw, prior):
             enter(raw[:-1],prior)
             api.RimeSetProperty(session,b'miro_pool',b'')
@@ -719,6 +840,33 @@ def main():
             api.RimeSetProperty(session,b'miro_refresh',b'1')
             return keypress(0xffcd)[1]
         api.RimeSetOption(session,b'miro_neural',1)
+        if '--repair-model' in sys.argv:
+            raw='wnagfu'
+            prior='最大的一座'
+            items,request=pool(raw,prior)
+            assert items[:2]==['往复','王府'] and request=='wnagfu|往复|王府',(items,request)
+            assert refresh('wangfu|往复|王府','王府')==items
+            assert refresh(request,'王府')==['王府','往复']+items[2:]
+            keypress(' ')
+            assert commit()=='王府'
+            items,request=pool(raw,prior)
+            assert refresh(request,'王府')[0]=='王府'
+            keypress('2')
+            assert commit()=='往复'
+            items,request=pool(raw,prior)
+            assert items[0]=='往复' and not request,(items,request)
+            assert pool('chognzhi','设备')[0][0]=='重置'
+            for code,left in [('chognzhi','余额'),('ernjie','这是'),('wenhia','这个'),
+                              ('pingug','风险'),('jiuddianma','预订'),(raw,''),(raw,'去')]:
+                assert not pool(code,left)[1],(code,left)
+            api.RimeSetOption(session,b'miro_local_context',0)
+            assert not pool(raw,'参观一座')[1]
+            api.RimeSetOption(session,b'miro_local_context',1)
+            api.RimeSetOption(session,b'miro_neural',0)
+            items,request=pool(raw,'参观一座')
+            assert items[0]=='往复' and not request,(items,request)
+            print('PASS verified two-word model pool, stale score, manual choice and disabled states')
+            return
         if '--single-context' in sys.argv:
             def confirmed(*parts):
                 api.RimeSetOption(session,b'miro_local_context',0)
@@ -804,7 +952,9 @@ def main():
             assert pool('jingdian','')[0][0]=='经典'
             for raw,prior,word in [('beijing','明天出差去','背景'),('shi','那就','市'),
                                    ('shijian','突发','时间'),('webview2','下载','WebView2'),
-                                   ('chongzhi','密码','重置')]:
+                                   ('chongzhi','密码','重置'),('chognzhi','话费','重制'),
+                                   ('huiffu','系统','汇付'),('chonghzi','设备','重置'),
+                                   ('shijain','突发','事件')]:
                 items,request=pool(raw,prior)
                 assert items[0]==word and not request,(raw,items,request)
             items,request=pool('zhineng','这次')

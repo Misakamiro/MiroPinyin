@@ -235,6 +235,28 @@ local function mixed(top,env,raw,prior)
   return strong
 end
 
+-- Ordinary input uses the existing order. A spelling correction needs
+-- one unambiguous match for the longest available context.
+local function pairedWord(env,prior,seen,unique)
+  local bucket=env.pairs[prior:sub(-3)]
+  if not bucket then return end
+  for length=12,6,-3 do
+    local left=prior:sub(-length)
+    local words=#left==length and not left:find('[%z\1-\127]') and bucket:match('|'..left..'=([^|]+)')
+    if words then
+      local best
+      for word in words:gmatch('[^ ]+') do
+        if seen[word] then
+          if not unique then return word end
+          if best and word~=best then return end
+          best=word
+        end
+      end
+      if best then return best end
+    end
+  end
+end
+
 local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   local ctx=env.engine.context
   local started=os.clock()
@@ -323,19 +345,7 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   local repair
   local mixed=env.abbrev[raw:sub(1,2)]
   local short=mixed and mixed:match('|'..raw..'=([^;]+);')
-  if prior~='' and not wanted then
-    local bucket=env.pairs[prior:sub(-3)]
-    for length=12,6,-3 do
-      local left=prior:sub(-length)
-      local pairsForContext=bucket and #left==length and not left:find('[%z\1-\127]') and bucket:match('|'..left..'=([^|]+)')
-      if pairsForContext then
-        for word in pairsForContext:gmatch('[^ ]+') do
-          if seen[word] then wanted=word break end
-        end
-      end
-      if wanted then break end
-    end
-  end
+  if prior~='' and not wanted then wanted=pairedWord(env,prior,seen) end
   local exact=head and head:match('([^:;]+):'..raw..':')
   if not wanted and not (first._end==#raw and source=='phrase' and exact==first.text) then
     repair=lattice.pair(env,raw,first,prior) or assist.repair(env,raw,first,prior)
@@ -555,25 +565,74 @@ local function recall(top,env,raw,prior,confirmed,nextItem)
   table.insert(top,page,extra)
 end
 
--- Rime may translate only a final initial. Complete it in place only
--- when the full corrected key ends in that same syllable.
-local function completeRepair(top,pos,raw,fix)
+-- A verified correction may already exist as a translation of just the
+-- prefix. Do not take letters from the next syllable after a real split.
+local function completeRepair(top,pos,raw,fix,compound)
   local item=top[pos]
-  if #fix.key~=#raw or item.start~=0 or item._end>=#raw or item:get_genuine().type~='phrase' then return end
+  local source=item:get_genuine().type
+  if item.start~=0 or item._end>=#raw or source~='phrase' and source~='user_phrase' then return end
   local pre=item.preedit or ''
-  local prefix=raw:sub(1,item._end)
-  if not pre:match(' [a-z]h?$') or pre:gsub(' ','')~=prefix or fix.key:sub(1,item._end)~=prefix then return end
+  local prefix,rest=raw:sub(1,item._end),raw:sub(item._end+1)
+  if pre:gsub(' ','')~=prefix then return end
+  -- i/u/v cannot start a new Mandarin syllable. For other endings
+  -- require a matching final initial, duplicate or confirmed compound.
+  local vowel=rest:match('^[iuv]$') and fix.key:sub(-1)==rest
+  if not vowel then
+    if fix.key:sub(1,item._end)~=prefix then return end
+    local repeated=prefix:sub(-1)==rest:sub(1,1) and prefix..rest:sub(2)==fix.key
+    if not repeated and #fix.key~=#raw and not compound then return end
+    if not pre:match(' [a-z]h?$') and not (repeated and #rest==1) then return end
+  end
   local _,parts=lattice.learnedReading(fix.key,fix.word,true)
-  if parts and parts:gsub('%.',' '):sub(1,#pre)==pre then
+  if parts and (vowel or parts:gsub('%.',' '):sub(1,#pre)==pre) then
     local whole=Candidate('miro_suggestion',0,#raw,fix.word,item.comment)
-    whole.preedit=pre..raw:sub(item._end+1)
+    whole.preedit=pre..rest
     top[pos]=whole
   end
 end
 
--- Offer only whole, verified replacements. Don't displace a full
--- translation, a personal entry, or a different supported correction.
-local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem)
+-- Both exact and repaired spellings use the existing request, deadline
+-- and refresh. A late score for another menu must not change this one.
+local function comparePool(ctx,raw,top,second,third)
+  local request=raw.."|"..top[1].text.."|"..top[second].text
+  if third then request=request.."|"..top[third].text end
+  ctx:set_property("miro_pool",request)
+  local result=ctx:get_property("miro_best")
+  if result=="" then return end
+  local index
+  if result==request.."|"..top[second].text then index=second
+  elseif third and result==request.."|"..top[third].text then index=third end
+  if not index then return end
+  -- Never teach an automatic swap to Rime's global word frequency.
+  local chosen=table.remove(top,index)
+  local suggested=Candidate('miro_context',0,#raw,chosen.text,chosen.comment)
+  suggested.preedit=chosen.preedit
+  table.insert(top,1,suggested)
+  return true
+end
+
+local function reviewRepair(env,raw,top,page,common,supported)
+  local ctx=env.engine.context
+  if top[1].text~=common.word or top[1]._end~=#raw or not ctx:get_option('miro_neural') then return end
+  local _,parts=lattice.learnedReading(common.key,common.word,true)
+  if not parts then return end
+  for i=2,math.min(page,#top) do
+    local item=top[i]
+    local other=supported[item.text]
+    if other and other.word~=common.word and other.key==common.key and other.weight>=100 and
+       item.start==0 and item._end==#raw and #other.word==#common.word then
+      local _,reading=lattice.learnedReading(other.key,other.word,true)
+      if reading==parts then
+        if comparePool(ctx,raw,top,i) then env.offered=nil end
+        return
+      end
+    end
+  end
+end
+
+-- Only insert whole, verified replacements. Retain full translations
+-- and personal entries when making room on the first page.
+local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem,prior)
   local first=top[1]
   if not first or not state or #raw<4 or #raw>13 then return end
   local kind=first:get_genuine().type
@@ -588,7 +647,8 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem)
     if not top[i] and nextItem then top[i]=nextItem() end
     local item=top[i]
     if not item then break end
-    seen[item.text]=i
+    local earlier=seen[item.text]
+    if not earlier or top[earlier]._end<#raw and item._end==#raw then seen[item.text]=i end
     if item._end<#raw and #item.text==3 then heads[item.text]=true end
   end
   -- A spelling candidate may have been added after the first ranking pass.
@@ -600,11 +660,21 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem)
   local best,second,score,runner=nil,nil,-1,-1
   local leader,high,other=nil,-1,-1
   local supported={}
+  local broken=state.broken and not state.valid and not state.open
+  local common,competing
+  local nextWeight=0
   for _,v in ipairs(fixes) do
     local word=v.word
-    supported[word]=true
-    if seen[word] and state.broken and not state.valid and not state.open then
-      completeRepair(top,seen[word],raw,v)
+    supported[word]=v
+    if broken then
+      if seen[word] then completeRepair(top,seen[word],raw,v) end
+      if not competing and #word<=12 then
+        if common and common.key~=v.key then competing=true
+        elseif not common or v.weight>common.weight then
+          if common and common.word~=word then nextWeight=common.weight end
+          common=v
+        elseif word~=common.word then nextWeight=math.max(nextWeight,v.weight) end
+      end
     end
     if #word<=12 and v.weight>=100 and (#v.key>=#raw or v.cost==0.8) and
        (not state.valid or v.weight>=10000 or word==recent or
@@ -633,9 +703,10 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem)
       best=extra
     elseif not second or second.key~=best.key then second=extra end
   end
-  local function offer(fix,slot)
+  local function offer(fix,slot,existing)
     local cand=Candidate(fix.temporary and 'miro_fragment' or 'miro_suggestion',0,#raw,fix.word,'')
-    cand.preedit=raw
+    local pre=existing and existing.preedit
+    cand.preedit=pre and pre:gsub(' ','')==raw and pre or raw
     table.insert(top,math.min(slot,#top+1),cand)
   end
   if best and not best.temporary and best.word==recent then offer(best,1) return end
@@ -645,28 +716,85 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem)
     local source=item:get_genuine().type
     return source=='completion' or item._end<#raw and (source=='phrase' or source=='sentence')
   end
-  if leader and not recent and first==initial and leader.word~=first.text and
-     (not protected or env.offered and env.offered.text==leader.word) and
-     state.broken and not state.valid and not state.open and #raw>=5 and
-     leader.weight>=20000 and high-other>=0.7 and
-     (kind=='sentence' and #first.text>#leader.word or first._end<#raw and
-      (kind=='phrase' or kind=='user_phrase' and leader.word:sub(1,#first.text)==first.text)) and
-     lattice.learnedReading(leader.key,leader.word,true)==leader.key then
+  -- Lift an existing word without changing its spelling display. A new
+  -- first choice still leaves room for the other planned repair if it fits.
+  local review
+  local function finish(fix,slot)
+    if fix then
+      local pos=seen[fix.word]
+      local existing=pos and table.remove(top,pos)
+      if existing and existing.type=='miro_suggestion' then table.insert(top,slot,existing)
+      else offer(fix,slot,existing) end
+      if not pos then
+        if best and best.word==fix.word then best=second end
+        second=nil
+      end
+    end
+    if best and page>=4 and spare(top[page]) then
+      if page>=6 and second and spare(top[page-1]) then
+        offer(best,page-1)
+        offer(second,page)
+      else
+        offer(best,page)
+      end
+    end
+    if review then reviewRepair(env,raw,top,page,review,supported) end
+  end
+  if leader and not recent and broken then
+    -- Resolve the corrected reading using the same trusted clause as a
+    -- normal word. A candidate built just for this clause must not train
+    -- Rime's general word frequency when the user accepts it with Space.
+    if prior~='' and (kind=='phrase' or kind=='sentence' or kind=='user_phrase' or
+       kind=='miro_suggestion' or kind=='miro_favorite' or kind=='miro_habit') then
+      local cue=topics[leader.key] and preference(leader.key,prior,env,seen)
+      local fix
+      if cue then
+        fix=supported[cue]
+        if fix and fix.key~=leader.key then fix=nil end
+      else
+        fix=lattice.compoundRepair(env,prior,env.engine.context:get_property('miro_preceding'),fixes)
+        if fix and seen[fix.word] then completeRepair(top,seen[fix.word],raw,fix,true) end
+        fix=fix or supported[pairedWord(env,prior,supported,true)]
+      end
+      if fix and lattice.learnedReading(fix.key,fix.word,true)==fix.key then
+        local pos=seen[fix.word]
+        if pos and top[pos]._end==#raw or not pos and page>=4 and spare(top[page]) then
+          env.offered=nil
+          return finish(fix,1)
+        end
+      end
+    end
+    -- Only compare homophones by frequency if every plausible repair
+    -- has the same key. Keep a real phrase typed with initials.
+    local byFrequency=not competing and nextWeight>=100 and common.weight>nextWeight and not state.longMixed and
+      (kind=='sentence' or kind=='phrase' and (not state.mix or supported[first.text]) or
+       kind=='miro_suggestion' and supported[first.text])
+    if byFrequency then
+      leader=common
+      if #prior>=6 then review=common end
+    end
     local pos=seen[leader.word]
-    if pos and top[pos].type=='miro_suggestion' then
-      if memory.adjust(env,raw,leader.word,first.text,1)==1 then table.insert(top,1,table.remove(top,pos)) end
-    elseif not pos and page>=4 and spare(top[page]) then
-      offer(leader,memory.adjust(env,raw,leader.word,first.text,1))
-      return
+    local suggested=pos and top[pos].type=='miro_suggestion'
+    local weak=first==initial and (kind=='sentence' and #first.text>#leader.word or first._end<#raw and
+      (kind=='phrase' or kind=='user_phrase' and leader.word:sub(1,#first.text)==first.text))
+    -- An inflated sentence can mask a verified word. If the timed search
+    -- did not corroborate it, require a longer word and a wider margin.
+    local agrees=(suggested and pos<=3 or #leader.word>=9 and high-other>=1.2) and
+      initial and initial:get_genuine().type=='sentence' and
+      (kind=='sentence' or kind=='miro_suggestion' or kind=='miro_context') and not supported[first.text] and
+      (#first.text>#leader.word or #first.text==#leader.word and not state.mix)
+    local strong=#raw>=5 and (not protected or env.offered and env.offered.text==leader.word) and
+      high-other>=0.7 and (weak and leader.weight>=20000 or agrees and leader.weight>=3000)
+    if leader.word~=first.text and (byFrequency or strong) and
+       lattice.learnedReading(leader.key,leader.word,true)==leader.key then
+      if suggested or byFrequency and pos and top[pos]._end==#raw then
+        if memory.adjust(env,raw,leader.word,first.text,1)==1 then return finish(leader,1) end
+      elseif not pos and page>=4 and spare(top[page]) then
+        return finish(leader,memory.adjust(env,raw,leader.word,first.text,1))
+      end
     end
   end
-  if not best or page<4 or not spare(top[page]) then return end
-  if page>=6 and second and spare(top[page-1]) then
-    offer(best,page-1)
-    offer(second,page)
-  else
-    offer(best,page)
-  end
+  finish()
 end
 
 function M.func(input,env)
@@ -748,7 +876,6 @@ function M.func(input,env)
       local width=#a.text
       if width<=9 and a.text~=b.text and comparable(raw,a,width) and comparable(raw,b,width) and
          lattice.contains(env,raw,a.text) and lattice.contains(env,raw,b.text) then
-        local request=raw.."|"..a.text.."|"..b.text
         local thirdIndex=3
         -- A weak compound may nominate one visible homophone for the
         -- third score. Leave the page untouched until a winner is known.
@@ -769,22 +896,7 @@ function M.func(input,env)
         end
         local third=thirdIndex>3 or (width==3 and c and c.text~=a.text and c.text~=b.text and
                     comparable(raw,c,width) and lattice.contains(env,raw,c.text))
-        if third then request=request.."|"..c.text end
-        ctx:set_property("miro_pool",request)
-        local result=ctx:get_property("miro_best")
-        local index
-        if result~="" then
-          if result==request.."|"..b.text then index=2
-          elseif third and result==request.."|"..c.text then index=thirdIndex end
-        end
-        if index then
-          -- A model-selected first choice must not immediately become a
-          -- persistent Rime user phrase. Keep the actual text and preedit.
-          local chosen=table.remove(top,index)
-          local suggested=Candidate('miro_context',0,#raw,chosen.text,chosen.comment)
-          suggested.preedit=chosen.preedit
-          table.insert(top,1,suggested)
-        end
+        comparePool(ctx,raw,top,2,third and thirdIndex)
       end
     end
     if ctx:get_property('miro_edit')=='' then
@@ -843,7 +955,7 @@ function M.func(input,env)
       recall(top,env,raw,prior,ctx:get_property('miro_preceding'),#top>=limit and nextItem)
     end
     if env.short and not retry and offset==0 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
-      offerRepairs(top,env,raw,state,initial,protected,explicit and recent,#top>=limit and nextItem)
+      offerRepairs(top,env,raw,state,initial,protected,explicit and recent,#top>=limit and nextItem,prior)
     end
     for _,cand in ipairs(top) do
       if not emitted[cand.text] then emitted[cand.text]=true yield(retry and tentative(cand,raw) or cand) end

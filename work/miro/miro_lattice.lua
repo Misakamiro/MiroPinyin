@@ -1098,10 +1098,34 @@ end
 -- A fragment can have two common readings of the same intact pair,
 -- e.g. 参观的 and 餐馆的. Check the syllable boundaries for both.
 local function publicWord(env,key,word)
-  if #key>12 then return false end
-  local block=shortBlock(env.short,fingerprint(key))
-  return block and block:find("\n"..key..":"..word..":%d+\n")~=nil
+  if #key>12 then return end
+  local hash=fingerprint(key)
+  if not possible(env.short,hash,bitBytes) then return end
+  local block=shortBlock(env.short,hash)
+  local weight=block and block:match("\n"..key..":"..word..":(%d+)\n")
+  return weight and tonumber(weight)
 end
+
+-- Longer confirmed spans come first. Require the exact compound in the
+-- public short index and do not choose between competing completions.
+function M.compoundRepair(env,prior,confirmed,fixes)
+  for code,left in confirmed:gmatch("([a-z]+):([^|]+)|") do
+    if #code<=8 and prior:sub(-#left)==left then
+      local choice
+      for _,v in ipairs(fixes) do
+        if #code+#v.key<=12 and v.weight>=100 then
+          local weight=publicWord(env,code..v.key,left..v.word)
+          if weight and weight>=(#left==3 and 10000 or 3000) then
+            if choice and choice.word~=v.word then return end
+            choice=v
+          end
+        end
+      end
+      if choice then return choice end
+    end
+  end
+end
+
 local function pairVariant(env,a,b,original)
   for _,entry in ipairs(lookup(env,a..b,6)) do
     local word=entry[1]

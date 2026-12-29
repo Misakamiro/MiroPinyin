@@ -20,6 +20,26 @@ def worker(phase):
         e.api.RimeSetProperty(e.session,name,value.encode())
 
     try:
+        if phase=='corrected':
+            e.api.RimeSetOption(e.session,b'miro_neural',1)
+            items=e.enter('wnagfu','最大的一座')
+            request=prop(b'miro_pool')
+            assert request=='wnagfu|往复|王府',(items,request)
+            set_value(b'miro_best',request+'|王府')
+            set_value(b'miro_refresh','1')
+            assert e.keypress(0xffcd)[1][0]=='王府'
+            e.keypress(' ')
+            assert e.commit()=='王府'
+            e.enter('wangfu')
+            assert '王府:user_phrase' not in prop(b'test_types')
+            for raw,prior,word,spelling in [('chognzhi','话费','充值','chongzhi'),
+                                            ('shijain','突发','事件','shijian')]:
+                assert e.enter(raw,prior)[0]==word
+                e.keypress(' ')
+                assert e.commit()==word
+                e.enter(spelling)
+                assert word+':user_phrase' not in prop(b'test_types'),'Automatic correction became a user phrase'
+            return
         if phase=='pair':
             assert e.enter('kaifa')[0]=='开发'
             e.keypress(' ')
@@ -140,7 +160,7 @@ if __name__=='__main__':
   for i,v in ipairs(top) do kinds[i]=v.text..":"..v:get_genuine().type end
   ctx:set_property('test_types',table.concat(kinds,"|"))
 '''+start),'utf8')
-            for phase in ('once','repeat','final','mixed'):
+            for phase in ('once','repeat','final','mixed','corrected'):
                 subprocess.run([sys.executable,'-B','-X','utf8',__file__,phase],
                                env=dict(os.environ,MIRO_LAB=str(clone)),check=True)
             import time

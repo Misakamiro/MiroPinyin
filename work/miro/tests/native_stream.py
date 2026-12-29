@@ -100,6 +100,11 @@ if __name__ == '__main__':
         corpus=Path(__file__).resolve().parents[3]/'dist/miro15-models/holdout.json'
         prompts=phrases(lab,corpus) if args.mode=='phrases' else phrases(lab,corpus,120,520)
     elif args.mode=='choices':
+        verified=['dianji:点击 jineu:进入','peichang:赔偿 jineu:金额','zhengquan:证券 tiuzi:投资',
+                  'shebei:设备 chonghzi:重置','huafei:话费 chognzhi:充值',
+                  'xitong:系统 huiffu:恢复','xiaoxi:消息 huiffu:回复','zaocan:早餐 doujiiang:豆浆',
+                  'tufa:突发 shijain:事件','zhufangbtuie:住房补贴','fnayingdui:反应堆','xijuipan:喜剧片',
+                  'lishi:历史 shijain:事件','renmin:人民 yiyyuan:医院','shuru:输入 shouuji:手机']
         prompts=['geyou:各有 guanji:关机 gou:'+word for word in '构够狗']
         prompts+=['ni:你 zhidao:知道 ta:他','zhoubian:周边 younaxie:有哪些 jingdian:景点',
                   'zheben:这本 shu:书 hen:很 jingdian:经典','mingtian:明天 chuchai:出差 qu:去 beijing:北京',
@@ -116,6 +121,9 @@ if __name__ == '__main__':
                   'diianmen:地安门','shenqibg:申请','juguang:激光','xiaqou:校区',
                   'jiuddianma:酒店吗','dizhisgi:地址是','niqugyo:你去过','mepniaoshi:门票是',
                   'cangaunde:餐馆的','danhuama:电话吗','biyexiaoypu:毕业校友',
+                  'jishuzhaii:技术债','liubinjjie:柳斌杰','gongxueyyi:工学椅',
+                  'dizhi:地址 .dizhii:地址','zhineng:智能 .zhinwng:智能','quwi:区位',
+                  'yizuo:一座 wnagfu:王府','shangpin:商品 goongji:供给',*verified,
                   'zhuan:专 ji:辑 .zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',
                   'xitong:系统 huifu:恢复 !!huifu:回复 .xitong:系统 huifu:回复',
                   'xitong:系统 huifu:恢复',
@@ -138,6 +146,8 @@ if __name__ == '__main__':
         assert report['scenes'][3][-1]['items'][:3]==list('他她它')
         assert report['scenes'][-1][-1]['items'][0]=='潾',report['scenes'][-1]
         if args.selection!='space':
+            for seq in report['scenes'][-7-len(verified):-7]:
+                assert seq[-1]['items'][0]==seq[-1]['actual']==seq[-1]['goal'],seq
             repeated=report['scenes'][-7]
             assert repeated[-1]['items'][0]==repeated[-1]['actual']=='辑',repeated
             for seq in report['scenes'][-5:-1]:

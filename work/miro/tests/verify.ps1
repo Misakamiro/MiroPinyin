@@ -140,6 +140,17 @@ Invoke-Check 'reranking policy' { Run-Py @($suite,'--isolated','--rank-policy') 
 Invoke-Check 'single-character context' { Run-Py @($suite,'--isolated','--single-context') }
 Invoke-Check 'spelling table' { Run-Py @("$PSScriptRoot/spelling_table.py") }
 Invoke-Check 'indexed spelling' { Run-Py @($suite,'--isolated','--indexed') }
+Invoke-Check 'verified choice' {
+    Run-Py @($suite,'--isolated','--verified-choice')
+    Run-Py @($suite,'--isolated','--skip-search','--verified-choice')
+}
+Invoke-Check 'repair frequency' { Run-Py @($suite,'--isolated','--repair-frequency') }
+Invoke-Check 'repair model' { Run-Py @($suite,'--isolated','--repair-model') }
+Invoke-Check 'repair context' {
+    Run-Py @($suite,'--isolated','--repair-context')
+    Run-Py @($suite,'--isolated','--repair-context','--learning-off')
+}
+Invoke-Check 'repair span' { Run-Py @($suite,'--isolated','--repair-span') }
 Invoke-Check 'verified fragments' { Run-Py @($suite,'--isolated','--verified-fragments') }
 Invoke-Check 'single-character recall' { Run-Py @($suite,'--isolated','--recall') }
 Invoke-Check 'mixed pinyin' { Run-Py @($suite,'--isolated','--mixed-spelling') }
