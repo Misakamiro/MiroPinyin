@@ -229,9 +229,66 @@ pub fn winner(scores: &[f32], width: usize) -> usize {
     }
     best
 }
+
+// The two whole readings are tagged by the filter. A protected dictionary
+// term or a difference of just one character requires a larger lead.
+fn sentence_pair(request: &str) -> Option<([&str; 2], f32)> {
+    let protected = match request.as_bytes().first()? {
+        b'!' => true,
+        b'~' => false,
+        _ => return None,
+    };
+    let (a, b) = request[1..].split_once('|')?;
+    if a == b
+        || !(5..=16).contains(&a.chars().count())
+        || a.len() != b.len()
+        || !a
+            .chars()
+            .chain(b.chars())
+            .all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+    {
+        return None;
+    }
+    let margin = if protected {
+        1.5
+    } else if a.chars().zip(b.chars()).filter(|(a, b)| a != b).count() == 1 {
+        1.0
+    } else {
+        0.75
+    };
+    Some(([a, b], margin))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_equal_complete_sentence_pairs_can_be_scored() {
+        assert_eq!(
+            sentence_pair("~我们要求出发|我们一起吃饭"),
+            Some((["我们要求出发", "我们一起吃饭"], 0.75))
+        );
+        assert_eq!(
+            sentence_pair("~用好自贸试验区|用户自贸试验区").unwrap().1,
+            1.0
+        );
+        assert_eq!(sentence_pair("!北京全聚德|北京全局的").unwrap().1, 1.5);
+        for words in [
+            "",
+            "~",
+            "测试|形式",
+            "~测试|形式",
+            "~我们一起吃饭",
+            "我们一起吃饭|我们一起出发",
+            "~我们一起吃饭|我们一起吃饭",
+            "~我们一起吃饭|我们一起吃",
+            "~我们一起吃饭|我们一起吃abc",
+            "~我们一起吃饭|我们一起出发|我们要求出发",
+            "~超过十六个字的这个例子不应进入模型|超过十六个字的这个例子不应进来模型",
+        ] {
+            assert!(sentence_pair(words).is_none(), "{words}");
+        }
+    }
     #[test]
     fn close_scores_keep_the_current_choice() {
         assert_eq!(winner(&[-4.0, -2.75], 2), 0);
@@ -308,6 +365,33 @@ pub extern "C" fn miro_unload() {
     }
     SKIP.store(0, Ordering::Relaxed);
 }
+
+fn pick_sentence(words: &str, start: Instant) -> usize {
+    let Some((pair, margin)) = sentence_pair(words) else {
+        return 0;
+    };
+    let Ok(mut slot) = SHARED.try_lock() else {
+        return 0;
+    };
+    let Some(m) = slot.as_mut() else { return 0 };
+    if !pair
+        .iter()
+        .all(|s| s.chars().all(|c| m.vocab.contains_key(&c)))
+    {
+        return 0;
+    }
+    // Do not retain either sentence or replace the short-word cache.
+    let previous = m.cache.take();
+    let scores = m.score("", &pair);
+    m.cache = previous;
+    match scores {
+        Ok(v) if start.elapsed() <= std::time::Duration::from_micros(2500) => {
+            usize::from(v[1] - v[0] > margin)
+        }
+        _ => 0,
+    }
+}
+
 /// # Safety
 /// Both pointers must refer to valid NUL-terminated buffers for this call.
 #[no_mangle]
@@ -323,6 +407,9 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
         ) else {
             return 0;
         };
+        if prior.is_empty() {
+            return pick_sentence(words, start);
+        }
         let Some(prior) = local_prior(prior) else { return 0 };
         if SKIP.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
             return 0;

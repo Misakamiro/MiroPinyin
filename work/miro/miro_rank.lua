@@ -1158,13 +1158,21 @@ function M.func(input,env)
       -- correction. Do not push it off the page for an optional sentence.
       local page=env.engine.schema.page_size or 7
       if slot<=page and (not top[page] or top[page]._end<#raw) then
-        local text,display,strong=lattice.mixedAlternative(env,raw,top)
+        local text,display,strong,mark=lattice.mixedAlternative(env,raw,top)
         if text then
           local item=Candidate('miro_suggestion',0,#raw,text,'')
           item.preedit=display
           if strong and moreMixed.type=='miro_context' then
             top[1],item=item,top[1]
             ctx:set_property('miro_span','')
+          elseif mark and (prior=='' or moreMixed.text==initial.text) then
+            -- A model win must never modify a native Rime sentence.
+            if moreMixed:get_genuine().type=='sentence' then
+              local copy=Candidate('miro_context',0,#raw,moreMixed.text,moreMixed.comment)
+              copy.preedit=moreMixed.preedit
+              top[1]=copy
+            end
+            ctx:set_property('miro_pool',raw..'|'..mark..moreMixed.text..'|'..text)
           end
           table.insert(top,math.min(slot,#top+1),item)
         end

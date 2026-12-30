@@ -189,10 +189,43 @@ local function restore(ctx,env,word,preedit)
   ctx.input=code
   ctx:refresh_non_confirmed_composition()
 end
+-- Rotate only Miro's generated candidates on the current page. Keep native
+-- words in place and the original first choice in the first three slots.
+local function promoteSentence(ctx,request)
+  local raw,first,word=request:match("^([a-z]+)|[~!]([^|]+)|([^|]+)$")
+  if not raw or raw~=ctx.input or #first~=#word or not ctx:get_option("miro_neural") or
+     ctx.caret_pos~=#raw or ctx:get_property("miro_best")~=request.."|"..word then return end
+  local seg=not ctx.composition:empty() and ctx.composition:back()
+  if not seg or not seg.menu or seg.start~=0 or seg.selected_index~=0 then return end
+  local page={}
+  for i=0,math.min(3,seg.menu:candidate_count()-1) do
+    local c=seg:get_candidate_at(i)
+    if c and (c.type=="miro_context" or c.type=="miro_suggestion") and
+       c.start==0 and c._end==#raw and c:get_dynamic_type()=="Simple" then
+      page[#page+1]=c
+      if c.text==word then
+        if i==0 or page[1].text~=first or (i==3 and #page==2) then return end
+        local display=c.preedit
+        for j=#page,2,-1 do
+          local dest,src=page[j],page[j-1]
+          dest.text,dest.preedit,dest.comment,dest.type=src.text,src.preedit,src.comment,src.type
+        end
+        page[1].text,page[1].preedit,page[1].comment,page[1].type=word,display,"","miro_context"
+        ctx:set_property("miro_span","")
+        return
+      end
+    elseif i==0 then return end
+  end
+end
+
 local function editKey(ctx,env,key)
   if ctx:get_property("miro_refresh")=="1" then
     ctx:set_property("miro_refresh","")
-    if allowed(ctx) and not env.edit then ctx:refresh_non_confirmed_composition() end
+    if allowed(ctx) and not env.edit then
+      local request=ctx:get_property("miro_pool")
+      if request:match("^[a-z]+|[~!]") then promoteSentence(ctx,request)
+      else ctx:refresh_non_confirmed_composition() end
+    end
     return 1
   end
   local at=ctx:get_property("miro_click")

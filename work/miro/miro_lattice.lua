@@ -1247,16 +1247,47 @@ local function alternative(env,parts,top,short)
   if best and weight>=3000 then return newReading(first:sub(1,-13)..best,parts,top) end
 end
 
+-- Only score two complete readings of the same typed parts. Mark a
+-- dictionary term that would be lost so the model needs stronger evidence.
+local function reviewMark(env,parts,first,other)
+  if #first~=#other or #parts>16 or not env.short then return end
+  local codes={}
+  for i,part in ipairs(parts) do
+    codes[i]=soundOf(first:sub(3*i-2,3*i),part)
+    if not codes[i] then return end
+  end
+  for i=3,#parts do
+    for j=math.max(1,i-3),i-2 do
+      local word=first:sub(3*j-2,3*i)
+      if word~=other:sub(3*j-2,3*i) and
+         (publicWord(env,table.concat(codes,"",j,i),word) or 0)>=3000 then return "!" end
+    end
+  end
+  return "~"
+end
+
+-- Subtracting two clock readings can put an exact millisecond boundary
+-- just over the limit. Compare elapsed time in whole microseconds.
+local function elapsedUs(seconds)
+  return math.floor(seconds*1000000+0.5)
+end
+
 function M.mixedAlternative(env,raw,top)
   -- Reserve time for the service response. A synchronous Rime query can
   -- finish late, in which case it must leave the menu unchanged.
-  if env.noAlternative or keyStart and os.clock()-keyStart>0.010 then return end
+  if env.noAlternative or keyStart and elapsedUs(os.clock()-keyStart)>10000 then return end
   local parts,short=mixedParts(env.graph,#raw)
   if not parts or #parts<5 or (#raw<10 and short<2) then return end
   local ok,text,strong=pcall(alternative,env,parts,top,short)
   if not ok then env.noAlternative=true return end
-  if text and (not keyStart or os.clock()-keyStart<=0.013) then
-    return text,table.concat(parts," "),strong
+  if text and (not keyStart or elapsedUs(os.clock()-keyStart)<=13000) then
+    local ctx=env.engine.context
+    local mark
+    if not strong and top[1]:get_genuine().type~="user_phrase" and
+       ctx:get_option("miro_neural") and ctx:get_option("miro_local_context") then
+      mark=reviewMark(env,parts,top[1].text,text)
+    end
+    return text,table.concat(parts," "),strong,mark
   end
 end
 

@@ -25,15 +25,17 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             start='function M.search(env,raw,first,prior,started)\n'
             assert body.count(start)==1
             lattice.write_text(body.replace(start,start+'  if true then return end\n'),'utf8')
-        if '--mixed-sentences' in sys.argv:
-            # Reproduce both sides of the deadline without depending on CI load.
+        if '--mixed-model' in sys.argv:
+            (lab/'miro_words.tsv').write_text('今天安排有变化\tjintiantqyb\t100\n','utf8')
+        if '--mixed-sentences' in sys.argv or '--mixed-model' in sys.argv:
+            # A nonzero clock exposes rounding when subtracting two readings.
             lattice=lab/'lua/miro_lattice.lua'
             body=lattice.read_text('utf8')
             start='function M.mixedAlternative(env,raw,top)\n'
             assert body.count(start)==1
             clock="""  local times=env.engine.context:get_property('test_elapsed'):gmatch('[%d.]+')
-  local keyStart=0
-  local os={clock=function() return tonumber(times() or '0') end}
+  local keyStart=100
+  local os={clock=function() return keyStart+tonumber(times() or '0') end}
 """
             lattice.write_text(body.replace(start,start+clock),'utf8')
             rank=lab/'lua/miro_rank.lua'
@@ -48,6 +50,8 @@ if __name__=='__main__' and '--isolated' in sys.argv:
     fields[i]=tostring(cfg:get_string('translator/'..k))
   end
   env.engine.context:set_property('test_config',table.concat(fields,'|'))
+  env.test_menu=(env.test_menu or 0)+1
+  env.engine.context:set_property('test_menu',tostring(env.test_menu))
 """),'utf8')
         if '--preview-depth' in sys.argv:
             assert 'lua_filter@*miro_long_word' in (lab/'build/rime_ice.schema.yaml').read_text('utf8')
@@ -258,13 +262,16 @@ def main():
         # every typed letter, including the two adjacent initials.
         for code,goal in [('zhuangxzyequ','装卸作业区'),('geintuijianyxia','给您推荐一下'),
                           ('tjiancaishishenm','推荐菜是什么'),('youshenmetuijc','有什么推荐菜')]:
-            api.RimeSetProperty(session,b'test_elapsed',b'0.0101')
+            api.RimeSetProperty(session,b'test_elapsed',b'0.010001')
             late=enter(code)
             assert goal not in late,(code,late)
             if code=='zhuangxzyequ':
                 assert late[0]=='装修专业去' and '装卸作业' in late,late
-                api.RimeSetProperty(session,b'test_elapsed',b'0.010,0.0131')
+                api.RimeSetProperty(session,b'test_elapsed',b'0.010,0.013001')
                 assert enter(code)==late,'A late lookup changed the page'
+                for clocks in (b'0.010,0.012',b'0.009,0.013'):
+                    api.RimeSetProperty(session,b'test_elapsed',clocks)
+                    assert goal in enter(code)[1:3],(code,clocks)
             api.RimeSetProperty(session,b'test_elapsed',b'0.010,0.013')
             items=enter(code)
             assert items[0]==late[0] and goal in items[1:3] and items.count(goal)==1,(code,late,items)
@@ -1085,7 +1092,7 @@ def main():
         assert not failures,failures
         print('PASS contextual abbreviated endings, literal alternatives, neutral and competing readings')
         return
-    if any(arg in sys.argv for arg in ('--rank-policy','--priority','--single-context','--repair-model')):
+    if any(arg in sys.argv for arg in ('--rank-policy','--priority','--single-context','--repair-model','--mixed-model')):
         def pool(raw, prior):
             enter(raw[:-1],prior)
             api.RimeSetProperty(session,b'miro_pool',b'')
@@ -1099,6 +1106,41 @@ def main():
             api.RimeSetProperty(session,b'miro_refresh',b'1')
             return keypress(0xffcd)[1]
         api.RimeSetOption(session,b'miro_neural',1)
+        if '--mixed-model' in sys.argv:
+            def generation():
+                value=ct.create_string_buffer(32)
+                assert api.RimeGetProperty(session,b'test_menu',value,len(value))
+                return int(value.value)
+            code,first,second='womenyqcf','我们要求出发','我们一起吃饭'
+            api.RimeSetOption(session,b'miro_neural',0)
+            page,request=pool(code,'')
+            assert not request and page[0]==first and second in page,(page,request)
+            api.RimeSetOption(session,b'miro_neural',1)
+            api.RimeSetOption(session,b'miro_local_context',0)
+            assert not pool(code,'')[1]
+            api.RimeSetOption(session,b'miro_local_context',1)
+            pinned,request=pool('jintiantqyb','')
+            assert pinned[0]=='今天安排有变化' and not request
+            assert not pool('nihao','')[1] and not pool('womentongxueyiqikandianying','')[1]
+            for raw,term in [('beijingqjude','北京全聚德'),('gongwfubcuo','恭王府不错')]:
+                page,request=pool(raw,'')
+                assert page[0]==term and (not request or request.startswith(raw+'|!')),(page,request)
+            page,request=pool(code,'')
+            assert request==code+'|!'+first+'|'+second,(page,request)
+            assert refresh('x'+request,second)==page
+            assert refresh(request,'无关答案')==page
+            serial=generation()
+            changed=refresh(request,second)
+            assert changed[:2]==[second,first] and sorted(changed)==sorted(page),changed
+            assert generation()==serial,'The model rebuilt the entire menu'
+            assert refresh(request,second)==changed
+            more=keypress(0xff56)[1]
+            assert more and first not in more and second not in more
+            assert keypress(0xff55)[1]==changed
+            keypress('2')
+            assert commit()==first
+            print('PASS mixed model gates, protected terms, stale scores, in-place ranking and selection')
+            return
         if '--repair-model' in sys.argv:
             raw='wnagfu'
             prior='最大的一座'

@@ -159,6 +159,7 @@ Invoke-Check 'single-character recall' { Run-Py @($suite,'--isolated','--recall'
 Invoke-Check 'preview depth' { Run-Py @($suite,'--isolated','--preview-depth') }
 Invoke-Check 'mixed pinyin' { Run-Py @($suite,'--isolated','--mixed-spelling') }
 Invoke-Check 'mixed sentences' { Run-Py @($suite,'--isolated','--mixed-sentences') }
+Invoke-Check 'mixed sentence model' { Run-Py @($suite,'--isolated','--mixed-model') }
 Invoke-Check 'field history' { Run-Py @("$PSScriptRoot/context_history.py") }
 Invoke-Check 'words' {
     Run-Py @($suite,'--words')
