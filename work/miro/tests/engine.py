@@ -679,6 +679,33 @@ def main():
             assert commit()==word
         items=after('weisheng','卫生','ji')
         assert '机' in items,'Keep another valid continuation in the last slot'
+        items=after('zhong','中','shi')
+        assert items==list('是事时实十师式'),items
+        assert '使' in keypress(0xff56)[1]
+        def seed(code,words):
+            for text in words:
+                api.RimeSetOption(session,b'miro_local_context',0)
+                api.RimeSetOption(session,b'miro_local_context',1)
+                menu=enter(code)
+                for _ in range(4):
+                    if text in menu:break
+                    menu=keypress(0xff56)[1]
+                assert text in menu,(text,menu)
+                keypress(str(menu.index(text)+1))
+                assert commit()==text
+        seed('xiao','校效')
+        before=enter('xiao')
+        assert before[-1]=='消',before
+        menu=after('quebao','确保','fangche')
+        keypress(str(menu.index('房车')+1))
+        assert commit()=='房车'
+        assert enter('xiao','确保房车')==before,'A weak overlap displaced a common character'
+        seed('jian','健荐见间件'*2)
+        before=enter('jian')
+        assert before[-2:]==['荐','健'] and '建' not in before,before
+        items=after('gou','构','jian')
+        assert items==before[:4]+before[-2:]+['建'],items
+        assert before[4] in keypress(0xff56)[1]
         print('PASS exact single-character recall after a confirmed segment')
         return
     if '--continuation' in sys.argv:
@@ -1182,6 +1209,12 @@ def main():
                     prior+=word
                 return prior
 
+            # Start with a cold dictionary bucket before any other wen... lookups.
+            prior=confirmed(('kexue','科学'),('wenhua','文化'))
+            items,_=pool('yu',prior)
+            assert items[0]=='与' and items[-1]=='娱',items
+            keypress('7')
+            assert commit()=='娱'
             prior=confirmed(('zuijia','最佳'))
             items,request=pool('dao',prior)
             assert '导' in items[3:7] and request.split('|')==['dao',*items[:2],'导'],(items,request)
@@ -1273,6 +1306,47 @@ def main():
             assert commit()=='医'
             items,_=pool('yuan',prior+'医')
             assert items[0]=='院',items
+            prior=confirmed(('dizhi','地址'),('zai','在'),('he','和'),('ping','平'),('li','里'),('xijie','西街'))
+            items,request=pool('di',prior)
+            assert items[0]=='地' and '的' in request.split('|')[1:],(items,request)
+            assert refresh(request,'的')==items,'A rare reading overruled the normal pronunciation'
+            keypress(str(items.index('的')+1))
+            assert commit()=='的' and pool('di',prior)[0][0]=='的'
+            prior=confirmed(('kanlai','看来'),('nihen','你很'))
+            items,request=pool('liao',prior)
+            assert '了' in request.split('|')[1:],(items,request)
+            assert refresh(request,'了')[0]=='了','A confirmed word should support a less common reading'
+            keypress(' ')
+            assert commit()=='了'
+            prior=confirmed(('nani','那你'),('dui','对'),('zhe','这'),('geren','个人'),('you','有'))
+            items,request=pool('liao',prior)
+            assert '了' in request.split('|')[1:],(items,request)
+            assert refresh(request,'了')[0]=='了','A verified reading need not be the most frequent compound'
+            prior=confirmed(('yangzhi','养殖'),('weishui','尾水'))
+            before=pool('xun','其他内容')[0]
+            assert '循' not in before,before
+            items,_=pool('xun',prior)
+            assert items==before[:-1]+['循'],(before,items)
+            more=keypress(0xff56)[1]
+            assert before[-1] in more and '循' not in more,more
+            assert keypress(0xff55)[1]==items
+            keypress('7')
+            assert commit()=='循'
+            prior=confirmed(('feifa','非法'),('tigong','提供'),('suozhi','所知'))
+            items,_=pool('xi',prior)
+            assert items[-1]=='悉' and items.count('悉')==1,items
+            api.RimeSetOption(session,b'miro_local_context',0)
+            assert '悉' not in pool('xi',prior)[0]
+            api.RimeSetOption(session,b'miro_local_context',1)
+            assert '悉' not in pool('xi',prior)[0]
+            prior=confirmed(('yinwei','因为'),('zhuan','专'))
+            items,request=pool('ji',prior)
+            assert '辑' in items[3:] and request.split('|')==['ji',*items[:2],'辑'],(items,request)
+            assert refresh(request,'辑')==['辑']+[t for t in items if t!='辑']
+            prior=confirmed(('jianshe','建设'),('you','有'),('guangong','关公'))
+            items,request=pool('gong',prior)
+            assert '共' in items[3:] and request.split('|')==['gong',*items[:2],'共'],(items,request)
+            assert refresh(request,'共')[0]=='共'
             print('PASS confirmed compounds, homophone alternatives and changed context')
             return
         if '--priority' in sys.argv:

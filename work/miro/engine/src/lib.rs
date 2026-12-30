@@ -230,6 +230,26 @@ pub fn winner(scores: &[f32], width: usize) -> usize {
     best
 }
 
+// With a longer confirmed prefix, accept a clear single-character winner
+// only if it beats every rival and is plausible on its own.
+fn context_winner(prior: &str, scores: &[f32], width: usize) -> usize {
+    let current = winner(scores, width);
+    if current != 0 || width != 1 || prior.chars().count() < 4 {
+        return current;
+    }
+    for i in 1..scores.len() {
+        if scores[i] >= -6.0
+            && scores
+                .iter()
+                .enumerate()
+                .all(|(j, &score)| i == j || scores[i] > score + 2.25)
+        {
+            return i;
+        }
+    }
+    0
+}
+
 // The two whole readings are tagged by the filter. A protected dictionary
 // term or a difference of just one character requires a larger lead.
 fn sentence_pair(request: &str) -> Option<([&str; 2], f32)> {
@@ -303,6 +323,20 @@ mod tests {
         assert_eq!(winner(&[-7.0, -3.2, -2.0], 1), 1);
         assert_eq!(winner(&[-7.0, -4.1, -2.4], 1), 0);
         assert_eq!(winner(&[-7.0, -8.0, -2.5], 1), 0);
+    }
+    #[test]
+    fn longer_context_can_resolve_a_single_character_but_not_a_tie() {
+        let scores = [-8.24, -5.61, -12.50];
+        assert_eq!(context_winner("可以游玩多", &scores, 1), 1);
+        assert_eq!(context_winner("游玩多", &scores, 1), 0);
+        assert_eq!(
+            context_winner("音乐创作上获过", &[-7.72, -10.53, -4.18], 1),
+            2
+        );
+        assert_eq!(context_winner("有什么推荐", &[-8.95, -6.45, -10.0], 1), 0);
+        assert_eq!(context_winner("我想知道", &[-7.0, -5.0, -4.0], 1), 0);
+        assert_eq!(context_winner("我想知道", &[-7.0, -4.75], 1), 0);
+        assert_eq!(context_winner("我想知道", &[-7.0, -5.0], 2), 1);
     }
     #[test]
     fn prior_stops_at_clause_and_needs_two_han_characters() {
@@ -432,7 +466,9 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
             return 0;
         }
         match m.score(prior, &pool[..known]) {
-            Ok(scores) if start.elapsed().as_micros() <= 1500 => winner(&scores, pool[0].chars().count()),
+            Ok(scores) if start.elapsed().as_micros() <= 1500 => {
+                context_winner(prior, &scores, pool[0].chars().count())
+            }
             _ => {
                 SKIP.store(12, Ordering::Relaxed);
                 0

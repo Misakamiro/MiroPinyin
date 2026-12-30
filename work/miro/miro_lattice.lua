@@ -182,15 +182,14 @@ function M.contains(env,key,word)
   return bucket(env,key,false):find(needle,1,true)~=nil
 end
 
--- The next character can start a longer word. Use only the frequent
--- rows in a bucket already read for this spelling, with exact syllable
--- boundaries on both sides of the confirmed text.
-local function continuationHead(block,code,left,raw,width)
+-- The next character can start a longer word. Check a bounded number
+-- of rows and require exact syllable boundaries on both sides.
+local function continuationHead(block,code,left,raw,width,limit)
   local needle="\n"..code..raw
   local start=#code+#left//3+1
   local stop=start+#raw+width-2
   local pos,weights=1,nil
-  for i=1,20 do
+  for i=1,limit or 20 do
     local _,at=block:find(needle,pos,true)
     if not at then break end
     pos=at+1
@@ -222,7 +221,14 @@ function M.recall(env,raw,prior,confirmed,width)
        width>1 and #left>=6 and hasPrefix(env,code..raw)) then
       local key=code..raw
       local block=env.cache[bin(key,false)]
-      if not block and env.short and env.exact[key] and hasPrefix(env,key) then block=bucket(env,key,false) end
+      if not block and env.short and hasPrefix(env,key) then
+        if env.exact[key] then block=bucket(env,key,false)
+        elseif width==1 and #left>=6 then
+          -- A connector can skip follow(). Check the confirmed prefix
+          -- even if no earlier input has warmed this bucket.
+          block=bucket(env,key,false,65536)
+        end
+      end
       if block then
         local char,weights=continuationHead(block,code,left,raw,width)
         if char and width>1 then return char,weights,left end
@@ -1144,6 +1150,26 @@ local function publicWord(env,key,word)
   return weight and tonumber(weight)
 end
 
+-- The text model cannot tell which pronunciation gave a character its
+-- frequency. Only check polyphones when a model win would move one.
+function M.rareReading(env,raw,char)
+  local sounds=env.short and readings[char:sub(1,2)]
+  if not sounds then return end
+  local _,last=sounds:find(char,1,true)
+  if not last or not sounds:find(char,last+1,true) then return end
+  local weight=publicWord(env,raw,char)
+  if not weight then return end
+  for code in sounds:gmatch(char.."([a-z]+) ") do
+    if code~=raw and (publicWord(env,code,char) or 0)>weight*30 then return true end
+  end
+end
+
+function M.comparableFrequency(env,raw,head,current)
+  if #current~=3 then return false end
+  local a,b=publicWord(env,raw,head),publicWord(env,raw,current)
+  return a and b and a*4>=b
+end
+
 -- Rank a four-initial suffix only among real phrases. If the phrase lacks
 -- a frequency, require separate support for both two-character words.
 local function suffixWeight(env,parts,word)
@@ -1289,6 +1315,37 @@ function M.mixedAlternative(env,raw,top)
     end
     return text,table.concat(parts," "),strong,mark
   end
+end
+
+-- The last character of a confirmed word can begin the next compound.
+-- A missing head only fills the last slot. A visible one can be reviewed.
+function M.suffixHead(env,raw,prior,confirmed)
+  if not env.short or not syllables[raw] then return end
+  local last=prior:sub(-3)
+  if not mayContinue(env,last..raw) then return end
+  local code,word=confirmed:match("([a-z]+):([^|]+)|$")
+  if not word or prior:sub(-#word)~=word or (#word>3 and #prior<9) then return end
+  local _,parts=M.learnedReading(code,word,true)
+  if not parts then return end
+  if #word==3 then
+    -- A prefix of a longer phrase can obscure a clear two-character
+    -- reading. This fallback has no vote for the first position.
+    local best,score
+    for _,hit in ipairs(lookup(env,code..raw,8)) do
+      if #hit[1]==6 and hit[1]:sub(1,3)==last then
+        local char=hit[1]:sub(-3)
+        if not best then best,score=char,hit[2]
+        elseif char~=best and hit[2]*2>score then return end
+      end
+    end
+    if best and score>=30000 and M.contains(env,raw,best) then return best end
+    return
+  end
+  local sound=parts:match("%.([a-z]+)$")
+  if not sound or not hasPrefix(env,sound..raw) then return end
+  local block=bucket(env,sound..raw,false,65536)
+  local head,weights=continuationHead(block,sound,last,raw,1,32)
+  if head and M.contains(env,raw,head) then return head,weights[head] end
 end
 
 -- For a public four-character term, the first two committed characters
