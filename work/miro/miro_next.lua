@@ -324,6 +324,7 @@ function M.init(env)
                        text~=retry.word and cand.type=='miro_retry'
         local counted
         if replaced and retry.undoPair then retry.undoPair() end
+        if replaced and retry.undoSingle then retry.undoSingle() end
         if replaced and retry.counted then memory.remember(raw,retry.word,false) end
         if whole and (cand.type=='miro_practice' or replaced) then
           counted=memory.remember(raw,text,true)
@@ -332,8 +333,14 @@ function M.init(env)
         if whole and cand.type=='miro_habit' then spelling=lattice.learnedReading(raw,text) end
         if whole and #raw>=2 and #raw<=16 and raw:match('^[a-z]+$') and #text<=12 and shortHan(text) then
           env.last={code=raw,word=text,prior=prior,preceding=context:get_property('miro_preceding'),
-                    manual=segment.selected_index>0 and cand.type~='miro_retry',counted=counted,
+                    manual=segment.selected_index>0 and cand.type~='miro_retry' and cand.type~='miro_session',
+                    counted=counted,
                     deleted=0,time=os.time()}
+          if #text==3 and (manual~=nil or replaced) and cand.type~='miro_fixed' and
+             lattice.learnedReading(raw,text,true)==raw then
+            env.last.undoSingle=memory.noteSingle(raw,text,manual or replaced)
+            if cand.type=='miro_session' then manual=nil end
+          end
         end
       end
     end

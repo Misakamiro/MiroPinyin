@@ -28,7 +28,7 @@ public sealed partial class Manager {
         var names="  - cn_dicts/8105\n  - cn_dicts/base\n";
         Put(m.Safe("rime_ice.dict.yaml"),names+"  - cn_dicts/tencent\n");
         Put(m.Safe("cn_dicts/8105.dict.yaml"),"银\tyin\t20\n河\the\t33\n列\tlie\t65\n车\tche\t50\n行\txing\t40\n行\thang\t30\n旅\tlv\t6\n");
-        Put(m.Safe("cn_dicts/base.dict.yaml"),"旅行\tlv xing\t30000\n银行\tyin hang\t1500\n");
+        Put(m.Safe("cn_dicts/base.dict.yaml"),"旅行\tlv xing\t30000\n银行\tyin hang\t1500\n交通安全\tjiao tong an quan\t71065\n交通安排\tjiao tong an pai\t200\n");
         Put(m.Safe("cn_dicts/tencent.dict.yaml"),"---\ncolumns:\n  - text\n  - weight\n...\n银河列车\t100\n银行列车\t100\n旅行列车\t100\n河行列车\t100\n银行星球\t100\n");
         m.BuildLexicon();
         var index=File.ReadAllText(m.Safe(Lexicon));
@@ -41,12 +41,15 @@ public sealed partial class Manager {
         var plain=File.ReadAllText(m.Safe(Lexicon));
         if(plain.Contains("银河列车"))throw new Exception("Stale supplementary terms");
         if(!index.Contains("SLEX1\n")||!plain.Contains("SLEX1\n"))throw new Exception("Short spelling table missing");
-        Put(m.Safe("cn_dicts/personal_sample.dict.yaml"),"星河\txing he\t800\n");
+        Put(m.Safe("cn_dicts/personal_sample.dict.yaml"),"星河\txing he\t800\n星河银行\txing he yin hang\t90000\n");
         Put(m.Safe("rime_ice.dict.yaml"),names+"  - cn_dicts/personal_sample\n");
         m.BuildLexicon();
         var mixed=File.ReadAllText(m.Safe(Lexicon));
         if(!mixed.Contains("xinghe:星河:800:\n")||!mixed.Contains("yinhang:银行:1500\n"))
             throw new Exception("Mixed up public and imported words");
+        if(!mixed.Contains("jiaotonganquan:交通安全:71065\n")||mixed.Contains("jiaotonganpai:交通安排:200\n")||
+           mixed.Contains("xingheyinhang:星河银行:90000\n"))
+            throw new Exception("Expected only frequent public compounds beyond twelve letters");
     }
     static void TestLegacyTasks(){
         var exe=Path.Combine(LegacyHome,Asset);

@@ -130,7 +130,7 @@ function M.repair(env,raw,first,prior)
       if word~=first.text and related(prior,word) then
         local distance=cost(raw,key)
         if distance and distance>0 and distance<=1.2 then
-          return {text=word,slot=1,lo=0,hi=#raw}
+          return {text=word,slot=1,lo=0,hi=#raw,cued=true}
         end
       end
     end

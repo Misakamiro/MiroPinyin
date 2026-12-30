@@ -151,6 +151,9 @@ Invoke-Check 'repair context' {
     Run-Py @($suite,'--isolated','--repair-context','--learning-off')
 }
 Invoke-Check 'repair span' { Run-Py @($suite,'--isolated','--repair-span') }
+Invoke-Check 'compound boundaries' { Run-Py @($suite,'--isolated','--compound-tail') }
+Invoke-Check 'session characters' { Run-Py @("$PSScriptRoot/session_characters.py") }
+Invoke-Check 'public continuation' { Run-Py @($suite,'--isolated','--skip-search','--public-head') }
 Invoke-Check 'verified fragments' { Run-Py @($suite,'--isolated','--verified-fragments') }
 Invoke-Check 'single-character recall' { Run-Py @($suite,'--isolated','--recall') }
 Invoke-Check 'preview depth' { Run-Py @($suite,'--isolated','--preview-depth') }

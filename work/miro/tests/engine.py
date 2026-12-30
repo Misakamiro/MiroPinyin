@@ -337,6 +337,83 @@ def main():
         assert enter('yiyuann','人民')[0]=='医院内'
         print('PASS confirmed compound readings, unmatched history and intact spelling')
         return
+    if '--compound-tail' in sys.argv:
+        def choose(left,before,raw,word,tail=''):
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+            if left:
+                items=enter(left)
+                assert before in items,(left,items)
+                pos=items.index(before)
+                keypress(str(pos+1) if pos else ' ')
+                assert commit()==before
+            items=enter(raw,before)
+            assert items.count(word)==1,(before,raw,items)
+            pos=items.index(word)
+            _,rest=keypress(str(pos+1) if pos else ' ')
+            actual=commit()
+            if tail:
+                assert not actual and rest,(before,raw,actual,rest)
+                context=Context(ct.sizeof(Context)-4)
+                assert api.RimeGetContext(session,ct.byref(context))
+                try:
+                    assert context.f and context.f.decode().replace(' ','')==word+tail,(raw,context.f)
+                finally:api.RimeFreeContext(ct.byref(context))
+            else:
+                assert actual==word,(before,raw,items,actual,rest)
+        choose('lianhe','联合','gogguan','攻关')
+        choose('dangwei','党委','weiyuna','委员')
+        choose('xiaoshou','销售','renyuna','人员')
+        choose('sixiang','思想','guandiann','观点')
+        choose('baoming','报名','didiann','地点')
+        choose('yixue','医学','xinlixuen','心理学','n')
+        choose('zhuyao','主要','nongchanpinx','农产品','x')
+        choose('shenzhen','深圳','fangdichanj','房地产','j')
+        choose('wangluo','网络','shiping','视频')
+        choose('wangluo','网络',"shipin'g",'视频','g')
+        choose('kaotian','靠天','chifanb','吃饭','b')
+        choose('laodong','劳动','yonggongf','用工','f')
+        choose('shiwan','十万','baqianlia','八千里','a')
+        choose('','','shurufaa','输入法','a')
+        for word in ('输入法','输入法啊'):
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+            items=enter('shurufaa','请切换')
+            assert items[0]=='输入法' and '输入法啊' in items,items
+            keypress(' ' if word==items[0] else str(items.index(word)+1))
+            assert commit()==word
+        choose('guanxi','关系','wangluoa','网络','a')
+        choose('shouji','手机','haomaa','号码','a')
+        choose('renmin','人民','yiyuann','医院','n')
+        choose('guoji','国际','zhimingg','知名','g')
+        for letter in 'ongsi':
+            _,items=keypress(letter)
+        assert '公司' in items,items
+        keypress(str(items.index('公司')+1))
+        assert commit()=='知名公司'
+        choose('guoji','国际',"zhiming'g",'知名','g')
+        choose('','','pinghengg','平衡','g')
+        choose('','','shuruf','输入','f')
+        choose('','','nihaoma','你好','ma')
+        choose('jiaotong','交通','anqan','安全')
+        choose('zhidu','制度','chuangxn','创新')
+        choose('min','民','fadain','法典')
+        choose('yimian','以免','wangluoa','网络','a')
+        api.RimeSetOption(session,b'miro_local_context',0)
+        api.RimeSetOption(session,b'miro_local_context',1)
+        for _ in range(3):
+            items=enter('shi')
+            keypress(str(items.index('是')+1))
+            assert commit()=='是'
+        items=enter('wangluo')
+        keypress(str(items.index('网络')+1))
+        assert commit()=='网络'
+        items=enter('shiping','网络')
+        assert '视频' in items and items[0]=='时评',items
+        if '是' not in items:
+            assert '是' in keypress(0xff56)[1],'Keep the learned partial on a later page'
+        print('PASS verified repairs and remaining syllables across a confirmed split')
+        return
     if '--repair-span' in sys.argv:
         for code,goal in [('jishuzhaii','技术债'),('yanbii','言毕'),('liubinjjie','柳斌杰'),
                           ('gongxueyyi','工学椅'),('chongzhii','充值'),('quwi','区位')]:
@@ -405,6 +482,33 @@ def main():
             assert commit()==extra
         print('PASS indexed repairs for repeats, neighbours, omitted letters, transpositions and literal protection')
         return
+    if '--public-head' in sys.argv:
+        for code,word,raw,goal in [('yunqian','孕前','jian','检'),('chengguo','成果','shen','申'),
+                                   ('zhege','这个','jing','景')]:
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+            assert goal not in enter(raw,word),'Cannot use unconfirmed text'
+            items=enter(code)
+            keypress(str(items.index(word)+1))
+            assert commit()==word
+            assert goal not in enter(raw,word+'。')
+            assert goal not in enter(raw,'其他')
+            items=enter(raw,word)
+            assert items.count(goal)==1 and items[-1]==goal,(word,raw,items)
+            if goal=='检':
+                keypress(str(len(items)))
+                assert commit()==goal
+        api.RimeSetOption(session,b'miro_local_context',0)
+        api.RimeSetOption(session,b'miro_local_context',1)
+        items=enter('yangzhou')
+        keypress(str(items.index('扬州')+1))
+        assert commit()=='扬州'
+        items=enter('chaofah','扬州')
+        assert items[0]!='炒饭' and '炒饭' in items,items
+        keypress(str(items.index('炒饭')+1))
+        assert commit()=='炒饭',items
+        print('PASS public continuation heads, trusted prefix and complete single commit')
+        return
     if '--recall' in sys.argv:
         def after(code,left,raw):
             api.RimeSetOption(session,b'miro_local_context',0)
@@ -416,6 +520,8 @@ def main():
             return enter(raw,left)
 
         assert '辑' not in enter('ji','专'), 'Do not invent a confirmed chunk'
+        other={prior:enter('ji',prior) for prior in ('别的前文','专。')}
+        assert all('辑' not in menu for menu in other.values())
         items=after('zhuan','专','ji')
         assert items[:3]==['级','集','几'] and items[3:].count('辑')==1,items
         keypress(str(items.index('辑')+1))
@@ -426,8 +532,8 @@ def main():
         items=after('zhuan','专','ji')
         assert items[0]!='辑','Reset the temporary choice on a focus change'
         assert '辑' not in enter('j','专')
-        assert '辑' not in enter('ji','别的前文')
-        assert '辑' not in enter('ji','专。')
+        for prior,menu in other.items():
+            assert enter('ji',prior)==menu[:6]+['辑'],'A confirmed single may only fill the last slot'
         api.RimeSetOption(session,b'miro_local_context',0)
         assert '辑' not in enter('ji','专')
         for code,left,raw,word in [('gao','高','zhi','质'),('xi','喜','ju','剧'),

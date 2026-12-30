@@ -51,6 +51,15 @@ def worker(index,case):
         elif case=='private':
             assert '酒店吗' not in e.enter('jiuddianma'),'Private-only pair was combined'
             assert e.enter('jiudian')[0]=='酒店'
+            for code,left,raw,target in [('yunqian','孕前','jian','检'),('jiaotong','交通','anqan','安全')]:
+                items=e.enter(code)
+                e.keypress(str(items.index(left)+1))
+                assert e.commit()==left
+                items=e.enter(raw,left)
+                if target=='检':
+                    assert target not in items,'Private pair became a public hint'
+                else:
+                    assert items[0]!=target,'Private compound promoted a repair'
         else:
             assert loaded()=='off',loaded()
             assert e.enter('shwnme')[0]=='什么'
@@ -82,16 +91,16 @@ if __name__=='__main__':
             script.write_text('local reads=0\n'+body,'utf8')
             for case in ('current','private','truncated','old'):
                 if case=='private':
-                    # Mark only the test pair private without changing the
-                    # table size. Other pronunciation paths remain enabled.
+                    # Mark only the test rows private without changing offsets.
                     with index.open('r+b')as f:
                         f.seek(pos+26)
                         data=f.read()
-                        start=data.index('jiudian:酒店:'.encode())
-                        end=data.index(b'\n',start)
-                        assert data[end-2:end].isdigit()
-                        f.seek(pos+26+end-1)
-                        f.write(b':')
+                        for row in ('jiudian:酒店:','jiancha:检查:','jiaotonganquan:交通安全:'):
+                            start=data.index(row.encode())
+                            end=data.index(b'\n',start)
+                            assert data[end-2:end].isdigit()
+                            f.seek(pos+26+end-1)
+                            f.write(b':')
                 elif case!='current':
                     with index.open('r+b')as f:f.truncate(pos+11 if case=='truncated' else pos)
                 subprocess.run([sys.executable,'-X','utf8','-B',__file__,case],env=dict(os.environ,MIRO_LAB=str(lab)),check=True)

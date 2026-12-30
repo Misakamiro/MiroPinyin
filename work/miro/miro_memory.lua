@@ -1,6 +1,6 @@
 local M={}
 local records,epoch,dirty={},nil,0
-local confirmed,pending={},{}
+local confirmed,pending,singles={},{},{}
 local maxRecords=512
 local function scope(code,left)
   return left and code..":"..left or code
@@ -21,7 +21,7 @@ local function index(row)
   end
 end
 local function load()
-  records,confirmed,pending={},{},{}
+  records,confirmed,pending,singles={},{},{},{}
   local file=io.open(path,"r")
   if not file then epoch="" return end
   epoch=file:read("*l") or ""
@@ -115,6 +115,23 @@ function M.pair(left,code,text,manual)
     if previous then table.insert(pending,1,previous) pending[maxRecords+1]=nil end
   end
 end
+-- One entry per exact syllable. No field text, time or input sequence
+-- is needed, and the table is never included in records or flush().
+function M.noteSingle(code,word,manual)
+  local old=singles[code]
+  local item={last=word,chosen=manual and word or old and old.chosen,
+              repeated=old and (old.last==word and word or old.repeated)}
+  singles[code]=item
+  return function()
+    if singles[code]==item then singles[code]=old end
+  end
+end
+
+function M.single(env,raw)
+  local item=singles[raw]
+  if item and env.learn and allowed(env.engine.context) then return item.chosen,item.repeated end
+end
+
 function M.flush()
   if dirty==0 then return end
   local current=io.open(path,"r")
@@ -153,7 +170,7 @@ function M.flush()
 end
 function M.init(env)
   env.learn=env.engine.schema.config:get_bool("miro/remember")
-  if not env.learn then return end
+  if not env.learn then singles={} return end
   if not epoch then load() end
   env.choices=env.engine.context.commit_notifier:connect(function(ctx)
     local option=env.offered
@@ -163,7 +180,7 @@ function M.init(env)
     local seg=not ctx.composition:empty() and ctx.composition:back()
     if not seg or seg.start~=0 or seg.selected_index==0 then return end
     local cand=ctx:get_selected_candidate()
-    if cand and (cand.type=='miro_retry' or cand.type=='miro_prefix' or cand.type=='miro_fragment') then return end
+    if cand and (cand.type=='miro_retry' or cand.type=='miro_prefix' or cand.type=='miro_fragment' or cand.type=='miro_session') then return end
     local counted
     if option and ctx.input==option.code and (chosen==option.text or chosen==option.original) then
       local accepted=chosen==option.text

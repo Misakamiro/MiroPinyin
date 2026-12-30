@@ -12,6 +12,7 @@ internal sealed class SpellingTable {
     const int Limit=24<<20;
     readonly byte[] bits=new byte[FilterBytes];
     readonly MemoryStream?[] blocks=new MemoryStream[Slots];
+    readonly List<(byte[] Row,int Length,int Hash)> compounds=new();
     int bytes=HeaderSize;
 
     static int Hash(ReadOnlySpan<byte> text,int value=0) {
@@ -22,7 +23,15 @@ internal sealed class SpellingTable {
 
     void Continuation(int value)=>Mark(Bits*2+(value&(Bits/2-1)));
 
-    public void AddExtension(string key)=>Continuation(Hash(Encoding.ASCII.GetBytes(key)));
+    public void AddExtension(string key,int tail=0) {
+        // Keys here are at most 36 ASCII letters. Reuse the prefix hash
+        // for the length check instead of allocating two more strings.
+        Span<byte> bytes=stackalloc byte[key.Length];
+        Encoding.ASCII.GetBytes(key,bytes);
+        int prefix=Hash(bytes[..^tail]);
+        Continuation(prefix);
+        if(tail!=0)Continuation(prefix*131+'0'+tail);
+    }
 
     public void Add(byte[] row,int weight,bool shared) {
         if(bytes>Limit)return;
@@ -44,12 +53,19 @@ internal sealed class SpellingTable {
             left+=3;
             syllable=i+1;
         }
-        if(end>12)return;
-        bits[Bits/8+(hash>>3)]|=(byte)(1<<(hash&7));
-        var block=blocks[hash&(Slots-1)]??=new MemoryStream();
+        if(end>12){
+            // Longer keys only corroborate a confirmed left word plus a repair.
+            if(shared&&end<=24&&weight>=3000)compounds.Add((row,length,hash));
+            return;
+        }
         // A trailing colon marks a local-only row. It still participates in
         // direct word lookup, but cannot validate a generated combination.
-        if(!shared)length++;
+        Store(row,shared?length:length+1,hash);
+    }
+
+    void Store(byte[] row,int length,int hash){
+        bits[Bits/8+(hash>>3)]|=(byte)(1<<(hash&7));
+        var block=blocks[hash&(Slots-1)]??=new MemoryStream();
         block.Write(row,0,length);
         block.WriteByte((byte)'\n');
         bytes+=length+1;
@@ -59,6 +75,11 @@ internal sealed class SpellingTable {
         // An exceptionally large custom dictionary still has its full
         // primary index. Never publish a partial negative filter.
         if(bytes>Limit||bytes==HeaderSize)return;
+        // Reserve the existing table first, even for large imported dictionaries.
+        foreach(var item in compounds){
+            if(bytes+item.Length+1>Limit)break;
+            Store(item.Row,item.Length,item.Hash);
+        }
         output.Write("SLEX1\n"u8);
         output.Write(bytes);
         // Distinguish equal-sized rebuilds, including changes to enabled words.

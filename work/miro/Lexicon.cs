@@ -133,12 +133,16 @@ public sealed partial class Manager {
             if(sep is <3 or >12||!int.TryParse(line.AsSpan(sep+1),out int weight)||weight<=0)continue;
             var word=line[..sep];
             spelling.Clear();
+            int lastStart=0;
             for(int j=0;j<word.Length;j++){
                 if(word[j] is <'\u3400' or >'\u9fff'||Resolve(word,j) is not {} code){spelling.Clear();break;}
+                lastStart=spelling.Length;
                 spelling.Append(code);
             }
             if(spelling.Length is <5 or >36)continue;
             var key=spelling.ToString();
+            // Only a hint to look in RLEX1. The reader checks both words.
+            if(word.Length==4)shortWords.AddExtension(key,key.Length-lastStart);
             if(word.Length==5)shortWords.AddExtension(key);
             var row=key+":"+word+"\n";
             int head=RecoveryBucket(key,false),tail=RecoveryBucket(key,true);

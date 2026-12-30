@@ -257,6 +257,23 @@ local function pairedWord(env,prior,seen,unique)
   end
 end
 
+-- A word followed by a new syllable or initial is still a selectable
+-- prefix. Replacing it with a full-span guess would eat the next key.
+local function separateTail(env,top,raw,text,slot)
+  local state=env.graph and env.graph[#raw]
+  if not state or not (state.valid or state.open) or #text<6 then return end
+  local key=raw:sub(1,-2)
+  -- A polyphonic character alone cannot prove the reading of a word.
+  if not lattice.contains(env,key,text) then return end
+  local _,parts=lattice.learnedReading(key,text,true)
+  if not parts then return end
+  for _,item in ipairs(top) do if item.text==text then return true end end
+  local prefix=Candidate('miro_segment',0,#raw-1,text,'')
+  prefix.preedit=parts:gsub('%.',' ')
+  table.insert(top,math.min(#top+1,math.max(2,slot)),prefix)
+  return true
+end
+
 local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   local ctx=env.engine.context
   local started=os.clock()
@@ -352,6 +369,11 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
   end
   local function promote(text,slot,display)
     local selected=seen[text]
+    if not selected and not wanted and not (repair and repair.cued and repair.text==text) and
+       separateTail(env,top,raw,text,slot) then
+      ctx:set_property("miro_span","")
+      return
+    end
     if (linked or (not selected and not env.acronyms[raw] and not wanted)) and first._end==#raw then
       slot=memory.adjust(env,raw,text,first.text,slot)
     end
@@ -423,7 +445,8 @@ local function rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
       if extra.second then mark=mark..","..extra.second.lo..":"..extra.second.hi end
       ctx:set_property("miro_span",raw.."|"..mark)
       promote(extra.text,repair and 3 or extra.slot,extra.display)
-      if extra.alternate and not seen[extra.alternate] and extra.alternate~=first.text then
+      if extra.alternate and not seen[extra.alternate] and extra.alternate~=first.text and
+         not separateTail(env,top,raw,extra.alternate,3) then
         local candidate=Candidate('miro_suggestion',0,#raw,extra.alternate,'')
         if first.preedit and first.preedit:gsub(" ","")==raw then candidate.preedit=first.preedit end
         table.insert(top,math.min(3,#top+1),candidate)
@@ -620,24 +643,34 @@ end
 
 -- A verified correction may already exist as a translation of just the
 -- prefix. Do not take letters from the next syllable after a real split.
-local function completeRepair(top,pos,raw,fix,compound)
+local function completeRepair(top,pos,raw,fix,compoundEnv)
   local item=top[pos]
   local source=item:get_genuine().type
-  if item.start~=0 or item._end>=#raw or source~='phrase' and source~='user_phrase' then return end
+  if item.start~=0 or item._end>=#raw or source~='phrase' and source~='user_phrase' and source~='miro_segment' then return end
   local pre=item.preedit or ''
   local prefix,rest=raw:sub(1,item._end),raw:sub(item._end+1)
   if pre:gsub(' ','')~=prefix then return end
   -- i/u/v cannot start a new Mandarin syllable. For other endings
   -- require a matching final initial, duplicate or confirmed compound.
   local vowel=rest:match('^[iuv]$') and fix.key:sub(-1)==rest
+  -- A missing key can split the first syllable in two. Rejoin only
+  -- when a verified compound ends in the intact remaining syllable.
+  local final=compoundEnv and #fix.key==#raw+1 and #rest>=2 and
+              fix.key:sub(-#rest)==rest and not lattice.contains(compoundEnv,prefix,item.text)
   if not vowel then
-    if fix.key:sub(1,item._end)~=prefix then return end
+    if fix.key:sub(1,item._end)~=prefix and not final then return end
     local repeated=prefix:sub(-1)==rest:sub(1,1) and prefix..rest:sub(2)==fix.key
-    if not repeated and #fix.key~=#raw and not compound then return end
-    if not pre:match(' [a-z]h?$') and not (repeated and #rest==1) then return end
+    if prefix==fix.key then
+      if not repeated or not compoundEnv or lattice.continuesWord(compoundEnv,raw,item.text) then return end
+      for _,other in ipairs(top) do
+        if other._end==#raw and #other.text>#fix.word and other.text:sub(1,#fix.word)==fix.word and
+           other:get_genuine().type~='sentence' then return end
+      end
+    elseif not compoundEnv and (not repeated and #fix.key~=#raw or not pre:match(' [a-z]h?$')) then return end
   end
   local _,parts=lattice.learnedReading(fix.key,fix.word,true)
-  if parts and (vowel or parts:gsub('%.',' '):sub(1,#pre)==pre) then
+  if parts and (vowel or parts:gsub('%.',' '):sub(1,#pre)==pre or
+                final and parts:match('%.([a-z]+)$')==rest) then
     local whole=Candidate('miro_suggestion',0,#raw,fix.word,item.comment)
     whole.preedit=pre..rest
     top[pos]=whole
@@ -771,7 +804,7 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem,
   end
   -- Lift an existing word without changing its spelling display. A new
   -- first choice still leaves room for the other planned repair if it fits.
-  local review
+  local review,reserve
   local function finish(fix,slot)
     if fix then
       local pos=seen[fix.word]
@@ -792,6 +825,38 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem,
       end
     end
     if review then reviewRepair(env,raw,top,page,review,supported) end
+    if reserve and page>=4 and top[page] then
+      for i=1,page do if top[i].text==reserve.word then return end end
+      local last=top[page]
+      local source=last:get_genuine().type
+      if source=='miro_suggestion' or source=='completion' or
+         last._end<#raw and (source=='phrase' or source=='user_phrase' or source=='sentence') then
+        offer(reserve,page)
+      end
+    end
+  end
+  -- Do not promote a repair over a valid word or an unfinished prefix.
+  -- A verified compound can fill a spare slot or complete a partial choice.
+  if leader and not recent and (state.open or state.valid) and prior~='' then
+    local confirmed=env.engine.context:get_property('miro_preceding')
+    local fix=lattice.compoundRepair(env,prior,confirmed,fixes)
+    if fix and not seen[fix.word] and (fix.key~=raw:sub(1,-2) or raw:sub(-2)=='ng') and
+       lattice.learnedReading(fix.key,fix.word,true)==fix.key then reserve=fix end
+    -- If the timed search was skipped, a unique public continuation can
+    -- still verify a mistyped final letter of an existing partial choice.
+    if not fix and not state.valid and #prior>=6 then
+      for _,item in ipairs(top) do
+        local option=supported[item.text]
+        if option and item._end<#raw and option.cost==1.6 and option.key:sub(1,-2)==raw:sub(1,-2) then
+          local first=(item.preedit or ''):match('^([a-z]+) [a-z]h?$')
+          if first then
+            local _,word=lattice.publicHead(env,first,prior,confirmed)
+            if word==item.text then fix=option break end
+          end
+        end
+      end
+    end
+    if not state.valid and fix and seen[fix.word] then completeRepair(top,seen[fix.word],raw,fix,env) end
   end
   if leader and not recent and broken then
     -- Resolve the corrected reading using the same trusted clause as a
@@ -806,7 +871,7 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem,
         if fix and fix.key~=leader.key then fix=nil end
       else
         fix=lattice.compoundRepair(env,prior,env.engine.context:get_property('miro_preceding'),fixes)
-        if fix and seen[fix.word] then completeRepair(top,seen[fix.word],raw,fix,true) end
+        if fix and seen[fix.word] then completeRepair(top,seen[fix.word],raw,fix,env) end
         fix=fix or supported[pairedWord(env,prior,supported,true)]
       end
       if fix and lattice.learnedReading(fix.key,fix.word,true)==fix.key then
@@ -850,6 +915,42 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem,
   finish()
 end
 
+-- Count actual items after deduplication and model review. An optional
+-- last-slot hint must never affect model inputs or hide a personal word.
+local function pageOutput(env,raw,ctx,prior)
+  if #raw<2 or #raw>6 then return yield end
+  local chosen,repeated=memory.single(env,raw)
+  local head
+  if #prior>=6 and not ctx:get_option('ascii_mode') and not ctx:get_option('traditionalization') then
+    head=lattice.publicHead(env,raw,prior,ctx:get_property('miro_preceding'))
+  end
+  if not (chosen or repeated or head) or ctx:get_property('miro_edit')~='' then return yield end
+  local page=math.min(9,env.engine.schema.page_size or 7)
+  if page<4 then return yield end
+  local n,added=0
+  return function(item)
+    if item.text==added then return end
+    if item.text==chosen then chosen=nil end
+    if item.text==repeated then repeated=nil end
+    if item.text==head then head=nil end
+    n=n+1
+    if n==page and (chosen or repeated or head) and item:get_genuine().type=='phrase' and item._end==#raw then
+      local links=env.pairs[item.text]
+      local _,supported=lattice.recall(env,raw,prior,ctx:get_property('miro_preceding'))
+      local weight=supported and supported[item.text]
+      if (not weight or (chosen or repeated) and weight<3000) and
+         not (links and links:find('|'..prior:sub(-3)..item.text..'=',1,true)) then
+        added=chosen or repeated or head
+        local kind=(chosen or repeated) and 'miro_session' or 'miro_recall'
+        local extra=Candidate(kind,0,#raw,added,'')
+        extra.preedit=raw
+        yield(extra)
+      end
+    end
+    yield(item)
+  end
+end
+
 function M.func(input,env)
   local ctx=env.engine.context
   local raw=ctx.input
@@ -880,11 +981,12 @@ function M.func(input,env)
   end
   local prior=offset==0 and ctx:get_option('miro_local_context') and ctx:get_property('miro_previous') or ''
   local retry=offset==0 and raw~='' and ctx:get_property('miro_retry')==raw
+  local emit=offset==0 and not retry and not env.acronyms[raw] and pageOutput(env,raw,ctx,prior) or yield
   local hints=prior~='' and ctx:get_property('miro_prefix') or ''
   if #raw<2 and hints:sub(1,2)=='0|' then hints='' end
   local oneLetter=#raw==1 and prior~='' and raw:match('[aeo]') and memory.preference(env,raw,ctx:get_property('miro_left'))
   if (not retry and not oneLetter and hints=='' and #raw<4 and not env.acronyms[raw] and not env.openers[raw] and (#raw<2 or prior=='')) or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
-    for cand in distinct(input) do yield(cand) end
+    for cand in distinct(input) do emit(cand) end
     return
   end
   local state=env.graph and env.graph[#raw]
@@ -1031,7 +1133,7 @@ function M.func(input,env)
       offerRepairs(top,env,raw,state,initial,protected,explicit and recent,#top>=limit and nextItem,prior)
     end
     for _,cand in ipairs(top) do
-      if not emitted[cand.text] then emitted[cand.text]=true yield(retry and tentative(cand,raw) or cand) end
+      if not emitted[cand.text] then emitted[cand.text]=true emit(retry and tentative(cand,raw) or cand) end
     end
     top=nil
   end
@@ -1039,7 +1141,7 @@ function M.func(input,env)
     if top then
       top[#top+1]=cand
       if #top==limit then flush() end
-    elseif not emitted[cand.text] then yield(retry and tentative(cand,raw) or cand) end
+    elseif not emitted[cand.text] then emit(retry and tentative(cand,raw) or cand) end
   end
   if top then flush() end
 end

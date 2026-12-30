@@ -100,7 +100,8 @@ if __name__ == '__main__':
         corpus=Path(__file__).resolve().parents[3]/'dist/miro15-models/holdout.json'
         prompts=phrases(lab,corpus) if args.mode=='phrases' else phrases(lab,corpus,120,520)
     elif args.mode=='choices':
-        verified=['fujin:附近 you:有 naxie:哪些 jing:景','zhoubian:周边 you:有 shenme:什么 jing:景',
+        verified=['jiaotong:交通 anqan:安全','zhidu:制度 chuangxn:创新','lianhe:联合 gogguan:攻关',
+                  'fujin:附近 you:有 naxie:哪些 jing:景','zhoubian:周边 you:有 shenme:什么 jing:景',
                   'dianji:点击 jineu:进入','peichang:赔偿 jineu:金额','zhengquan:证券 tiuzi:投资',
                   'shebei:设备 chonghzi:重置','huafei:话费 chognzhi:充值',
                   'xitong:系统 huiffu:恢复','xiaoxi:消息 huiffu:回复','zaocan:早餐 doujiiang:豆浆',
@@ -125,7 +126,10 @@ if __name__ == '__main__':
                   'jishuzhaii:技术债','liubinjjie:柳斌杰','gongxueyyi:工学椅',
                   'dizhi:地址 .dizhii:地址','zhineng:智能 .zhinwng:智能','quwi:区位',
                   'yizuo:一座 wnagfu:王府','shangpin:商品 goongji:供给',
-                  'fujin:附近 jing:景','duochang:多长 shi:时','zuijia:最佳 dao:导',
+                  'fujin:附近 jing:景','jing:景','duochang:多长 shi:时','zuijia:最佳 dao:导',
+                  'sixiang:思想 guandiann:观点','baoming:报名 didiann:地点','min:民 fadain:法典',
+                  'yangzhou:扬州 chaofah:炒饭','yunqian:孕前 jian:检','chengguo:成果 shen:申',
+                  'shi:是','shi:是','shi:是','wangluo:网络 shiping:视频','dangwei:党委 weiyuna:委员',
                   'lianxi:联系 dian:电','gongsi:公司 ye:也','qing:请 zunzhao:遵照 zhi:执',
                   'wangluo:网络 anquan:安全 guan:管',*verified,
                   'zhuan:专 ji:辑 .zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',

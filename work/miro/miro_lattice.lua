@@ -1115,7 +1115,7 @@ end
 -- A fragment can have two common readings of the same intact pair,
 -- e.g. 参观的 and 餐馆的. Check the syllable boundaries for both.
 local function publicWord(env,key,word)
-  if #key>12 then return end
+  if #key>24 then return end
   local hash=fingerprint(key)
   if not possible(env.short,hash,bitBytes) then return end
   local block=shortBlock(env.short,hash)
@@ -1123,14 +1123,57 @@ local function publicWord(env,key,word)
   return weight and tonumber(weight)
 end
 
+-- For a public four-character term, the first two committed characters
+-- can disambiguate the next single syllable. Never insert the fourth.
+function M.publicHead(env,raw,prior,confirmed)
+  if not env.short or not env.recovery or not syllables[raw] then return end
+  for code,left in confirmed:gmatch('([a-z]+):([^|]+)|') do
+    if #left==6 and prior:sub(-6)==left then
+      local prefix=code..raw
+      if #prefix<5 or not mayContinue(env,prefix) or not publicWord(env,code,left) then return end
+      local file=io.open(env.lex_path,'rb')
+      if not file then return end
+      local head,whole
+      for size=#prefix+1,#prefix+6 do
+        local start,stop=recoveryRange(env,prefix,size,0)
+        if stop<start or stop-start>16384 then file:close() return end
+        if stop>start and mayContinue(env,prefix..(size-#prefix)) then
+          local block=file:seek('set',start) and file:read(stop-start)
+          if not block or #block~=stop-start then file:close() return end
+          for tail,right in ('\n'..block):gmatch('\n'..prefix..'([a-z]+):'..left..'([^\n]+)') do
+            local key=raw..tail
+            if #right==6 and #prefix+#tail==size and (publicWord(env,key,right) or 0)>=3000 then
+              local _,parts=M.learnedReading(key,right,true)
+              if parts==raw..'.'..tail then
+                local char=right:sub(1,3)
+                if head and head~=char then file:close() return end
+                if not head then whole=right elseif whole~=right then whole=nil end
+                head=char
+              end
+            end
+          end
+        end
+      end
+      file:close()
+      return head,whole
+    end
+  end
+end
+
+-- A doubled final can start another word, e.g. 平衡感. Keep the last
+-- letter if it continues an attested reading of the selected prefix.
+function M.continuesWord(env,raw,word)
+  return hasPrefix(env,raw) and bucket(env,raw,false):find("\n"..raw.."[a-z]+:"..word.."[^:\n]")~=nil
+end
+
 -- Longer confirmed spans come first. Require the exact compound in the
 -- public short index and do not choose between competing completions.
 function M.compoundRepair(env,prior,confirmed,fixes)
   for code,left in confirmed:gmatch("([a-z]+):([^|]+)|") do
-    if #code<=8 and prior:sub(-#left)==left then
+    if #code<=12 and prior:sub(-#left)==left then
       local choice
       for _,v in ipairs(fixes) do
-        if #code+#v.key<=12 and v.weight>=100 then
+        if v.weight>=100 then
           local weight=publicWord(env,code..v.key,left..v.word)
           if weight and weight>=(#left==3 and 10000 or 3000) then
             if choice and choice.word~=v.word then return end
