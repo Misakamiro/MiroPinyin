@@ -338,6 +338,31 @@ def main():
         print('PASS confirmed compound readings, unmatched history and intact spelling')
         return
     if '--compound-tail' in sys.argv:
+        for left,word,raw,goal in [('zhongguo','中国','sizhi','地质'),('beijing','北京','zicheng','西城'),
+                                   ('jiaoxue','教学','shijiang',None)]:
+            api.RimeSetOption(session,b'miro_local_context',0)
+            api.RimeSetOption(session,b'miro_local_context',1)
+            items=enter(left)
+            keypress(str(items.index(word)+1))
+            assert commit()==word
+            saved=ct.create_string_buffer(512)
+            assert api.RimeGetProperty(session,b'miro_preceding',saved,len(saved))
+            api.RimeSetProperty(session,b'miro_preceding',b'')
+            plain=enter(raw,word)
+            assert goal not in plain and len(plain)==7,(raw,plain)
+            api.RimeSetProperty(session,b'miro_preceding',saved.value)
+            items=enter(raw,word)
+            if goal is None:
+                # Both 教学时间 and 教学实践 support the same repair.
+                assert items==plain and not {'时间','实践'}.intersection(items),items
+                continue
+            assert items[:3]==plain[:3] and items[-1]==goal,(raw,plain,items)
+            if word=='中国':
+                second=keypress(0xff56)[1]
+                assert plain[-1] in second and goal not in second,second
+                assert keypress(0xff55)[1]==items
+            keypress('7')
+            assert commit()==goal
         def choose(left,before,raw,word,tail=''):
             api.RimeSetOption(session,b'miro_local_context',0)
             api.RimeSetOption(session,b'miro_local_context',1)

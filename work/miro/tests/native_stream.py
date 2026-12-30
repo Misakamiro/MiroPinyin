@@ -130,6 +130,7 @@ if __name__ == '__main__':
                   'sixiang:思想 guandiann:观点','baoming:报名 didiann:地点','min:民 fadain:法典',
                   'yangzhou:扬州 chaofah:炒饭','yunqian:孕前 jian:检','chengguo:成果 shen:申',
                   'shi:是','shi:是','shi:是','wangluo:网络 shiping:视频','dangwei:党委 weiyuna:委员',
+                  'beijing:北京 zicheng:西城','zhongguo:中国 sizhi:地质',
                   'lianxi:联系 dian:电','gongsi:公司 ye:也','qing:请 zunzhao:遵照 zhi:执',
                   'wangluo:网络 anquan:安全 guan:管',*verified,
                   'zhuan:专 ji:辑 .zhuan:专 ji:辑 .zhuan:专 ji:辑','gao:高 zhi:质',

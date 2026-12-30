@@ -827,17 +827,21 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem,
     if review then reviewRepair(env,raw,top,page,review,supported) end
     if reserve and page>=4 and top[page] then
       for i=1,page do if top[i].text==reserve.word then return end end
-      local last=top[page]
-      local source=last:get_genuine().type
-      if source=='miro_suggestion' or source=='completion' or
-         last._end<#raw and (source=='phrase' or source=='user_phrase' or source=='sentence') then
-        offer(reserve,page)
+      for i=page,4,-1 do
+        local item=top[i]
+        local source=item:get_genuine().type
+        if source=='miro_suggestion' or source=='completion' or source=='phrase' or
+           source=='sentence' or source=='user_phrase' and item._end<#raw then
+          if i<page then table.insert(top,page,table.remove(top,i)) end
+          offer(reserve,page)
+          return
+        end
       end
     end
   end
   -- Do not promote a repair over a valid word or an unfinished prefix.
   -- A verified compound can fill a spare slot or complete a partial choice.
-  if leader and not recent and (state.open or state.valid) and prior~='' then
+  if #fixes>0 and not recent and (state.open or state.valid) and prior~='' then
     local confirmed=env.engine.context:get_property('miro_preceding')
     local fix=lattice.compoundRepair(env,prior,confirmed,fixes)
     if fix and not seen[fix.word] and (fix.key~=raw:sub(1,-2) or raw:sub(-2)=='ng') and
@@ -919,12 +923,12 @@ end
 -- last-slot hint must never affect model inputs or hide a personal word.
 local function pageOutput(env,raw,ctx,prior)
   if #raw<2 or #raw>6 then return yield end
-  local chosen,repeated=memory.single(env,raw)
+  local chosen,repeated,linked=memory.single(env,raw)
   local head
   if #prior>=6 and not ctx:get_option('ascii_mode') and not ctx:get_option('traditionalization') then
     head=lattice.publicHead(env,raw,prior,ctx:get_property('miro_preceding'))
   end
-  if not (chosen or repeated or head) or ctx:get_property('miro_edit')~='' then return yield end
+  if not (chosen or repeated or linked or head) or ctx:get_property('miro_edit')~='' then return yield end
   local page=math.min(9,env.engine.schema.page_size or 7)
   if page<4 then return yield end
   local n,added=0
@@ -933,15 +937,25 @@ local function pageOutput(env,raw,ctx,prior)
     if item.text==chosen then chosen=nil end
     if item.text==repeated then repeated=nil end
     if item.text==head then head=nil end
+    if item.text==linked then linked=nil end
     n=n+1
-    if n==page and (chosen or repeated or head) and item:get_genuine().type=='phrase' and item._end==#raw then
+    local personal=chosen or repeated or linked
+    if n==page and (personal or head) and item._end==#raw then
+      -- A public homophone with ordinary Rime frequency can move down
+      -- one place for a confirmed word start. Never move a pin or shortcut.
+      local source=item:get_genuine().type
+      if source~='phrase' and not (source=='user_phrase' and linked and personal==linked and
+         #item.text==3 and lattice.learnedReading(raw,item.text,true)==raw) then
+        yield(item)
+        return
+      end
       local links=env.pairs[item.text]
       local _,supported=lattice.recall(env,raw,prior,ctx:get_property('miro_preceding'))
       local weight=supported and supported[item.text]
-      if (not weight or (chosen or repeated) and weight<3000) and
+      if (not weight or personal and weight<3000) and
          not (links and links:find('|'..prior:sub(-3)..item.text..'=',1,true)) then
-        added=chosen or repeated or head
-        local kind=(chosen or repeated) and 'miro_session' or 'miro_recall'
+        added=personal or head
+        local kind=personal and 'miro_session' or 'miro_recall'
         local extra=Candidate(kind,0,#raw,added,'')
         extra.preedit=raw
         yield(extra)

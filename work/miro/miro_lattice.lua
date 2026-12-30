@@ -1176,7 +1176,7 @@ function M.compoundRepair(env,prior,confirmed,fixes)
         if v.weight>=100 then
           local weight=publicWord(env,code..v.key,left..v.word)
           if weight and weight>=(#left==3 and 10000 or 3000) then
-            if choice and choice.word~=v.word then return end
+            if choice and (choice.word~=v.word or choice.key~=v.key) then return end
             choice=v
           end
         end

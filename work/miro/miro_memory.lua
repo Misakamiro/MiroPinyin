@@ -1,6 +1,6 @@
 local M={}
 local records,epoch,dirty={},nil,0
-local confirmed,pending,singles={},{},{}
+local confirmed,pending,singles,starts={},{},{},{}
 local maxRecords=512
 local function scope(code,left)
   return left and code..":"..left or code
@@ -21,7 +21,7 @@ local function index(row)
   end
 end
 local function load()
-  records,confirmed,pending,singles={},{},{},{}
+  records,confirmed,pending,singles,starts={},{},{},{},{}
   local file=io.open(path,"r")
   if not file then epoch="" return end
   epoch=file:read("*l") or ""
@@ -117,19 +117,41 @@ function M.pair(left,code,text,manual)
 end
 -- One entry per exact syllable. No field text, time or input sequence
 -- is needed, and the table is never included in records or flush().
-function M.noteSingle(code,word,manual)
+function M.noteSingle(code,word,manual,fromWord)
+  -- Count full word starts separately, keeping only the first character
+  -- and syllable. A word, however frequent, cannot qualify on its own.
+  local key=code..word
+  local prior=starts[key]
+  local count=prior and prior.count or 0
+  if fromWord and count>=3 then return end
+  local vote={count=count+(fromWord and 1 or 0),single=not fromWord or prior and prior.single}
+  starts[key]=vote
   local old=singles[code]
-  local item={last=word,chosen=manual and word or old and old.chosen,
-              repeated=old and (old.last==word and word or old.repeated)}
-  singles[code]=item
+  local item=old
+  local linked=vote.single and vote.count==3
+  if not fromWord or linked then
+    item=old and {last=old.last,chosen=old.chosen,repeated=old.repeated,linked=old.linked} or {}
+    if not fromWord then
+      if item.last==word then item.repeated=word end
+      if manual then item.chosen=word end
+      item.last=word
+    end
+    if linked then item.linked=word end
+    singles[code]=item
+  end
   return function()
+    if starts[key]~=vote then return end
+    starts[key]=prior
     if singles[code]==item then singles[code]=old end
   end
 end
 
 function M.single(env,raw)
   local item=singles[raw]
-  if item and env.learn and allowed(env.engine.context) then return item.chosen,item.repeated end
+  if item and env.learn and allowed(env.engine.context) then
+    local vote=item.linked and starts[raw..item.linked]
+    return item.chosen,item.repeated,vote and vote.single and vote.count==3 and item.linked or nil
+  end
 end
 
 function M.flush()
@@ -170,7 +192,7 @@ function M.flush()
 end
 function M.init(env)
   env.learn=env.engine.schema.config:get_bool("miro/remember")
-  if not env.learn then singles={} return end
+  if not env.learn then singles,starts={},{} return end
   if not epoch then load() end
   env.choices=env.engine.context.commit_notifier:connect(function(ctx)
     local option=env.offered

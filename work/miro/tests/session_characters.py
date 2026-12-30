@@ -35,6 +35,60 @@ def verify(phase):
         short=e.enter('ji')
         assert len(plain)==len(short)==7 and '景' not in plain and '辑' not in short
         if phase=='restart':return
+        if phase=='frequencies':
+            location()
+            focus()
+            for char in reversed(plain):
+                items=e.enter('jing')
+                pos=items.index(char)
+                e.keypress(str(pos+1) if pos else ' ')
+                assert e.commit()==char
+                focus()
+            before=e.enter('jing')
+            assert '景' not in before
+            for _ in range(3):
+                accept('jingse','景色')
+                focus()
+            after=e.enter('jing')
+            assert after==before[:6]+['景'],(before,after)
+            assert before[-1] in e.keypress(0xff56)[1]
+            return
+        if phase in ('words-first','single-first','replace-word'):
+            if phase!='words-first':
+                location()
+                focus()
+            for _ in range(3):
+                accept('fengjing','风景')
+                focus()
+            for _ in range(3):
+                e.api.RimeSetOption(e.session,b'miro_local_context',0)
+                accept('jingse','景色')
+                focus()
+            for code,word in [('jqu','景区'),('jingq','景区'),('jignse','景色')]:
+                accept(code,word)
+                focus()
+            for _ in range(2):
+                accept('jingse','景色')
+                focus()
+            assert e.enter('jing','这个')==plain,'Two words or an unrelated last character counted'
+            accept('jingqu','景区')
+            if phase=='replace-word':
+                for _ in range(2):e.keypress(0xff08)
+                e.api.RimeSetProperty(e.session,b'miro_erased',b'2')
+                for ch in 'jingqu':
+                    _,items=e.keypress(ch)
+                e.keypress(str(items.index('警区')+1))
+                assert e.commit()=='警区'
+                focus()
+                assert e.enter('jing','这个')==plain,'The deleted word still counted'
+                accept('jingse','景色')
+            focus()
+            if phase=='words-first':
+                assert e.enter('jing','这个')==plain,'Words alone changed the page'
+                location()
+                focus()
+            assert e.enter('jing','这个')==plain[:6]+['景'],'Expected one single plus three complete word starts'
+            return
         if phase=='private':
             e.api.RimeSetOption(e.session,b'miro_local_context',0)
             items=e.enter('jing')
@@ -117,10 +171,12 @@ if __name__=='__main__':
             lab=Path(tmp)/'data'
             shutil.copytree(src,lab,ignore=shutil.ignore_patterns('*.userdb*','user.yaml','miro_choices.stats*','*.log'))
             schema=lab/'build/rime_ice.schema.yaml'
-            text=schema.read_text('utf8').replace('enable_user_dict: true','enable_user_dict: false')
+            original=schema.read_text('utf8')
+            text=original.replace('enable_user_dict: true','enable_user_dict: false')
             assert '  remember: true' in text
-            for phase in ('private','enabled','restart','replace','disabled'):
-                schema.write_text(text.replace('  remember: true','  remember: false') if phase=='disabled' else text,'utf8')
+            for phase in ('private','words-first','single-first','replace-word','enabled','restart','replace','disabled','frequencies'):
+                body=original if phase=='frequencies' else text
+                schema.write_text(body.replace('  remember: true','  remember: false') if phase=='disabled' else body,'utf8')
                 subprocess.run([sys.executable,'-X','utf8','-B',__file__,phase],check=True,
                                env=dict(os.environ,MIRO_LAB=str(lab)))
                 for path in lab.glob('miro_choices.stats*'):

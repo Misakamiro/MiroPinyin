@@ -146,9 +146,24 @@ local function afterCommit(env,ctx,prior,text,spelling,quiet,manual)
   local eligible=env.remember and manual~=nil and code
   local anchor=(env.hints or eligible) and (prior..text):sub(-96):gsub("^[\128-\191]+","")
   env.anchor=env.hints and anchor or nil
-  if eligible and env.pairAnchor==prior and lattice.learnedReading(code,text,true)==code then
-    local undo=memory.pair(ctx:get_property("miro_left"),code,text,manual)
-    if env.last then env.last.undoPair=undo end
+  local typed=eligible and #text>3 and ctx.input==code
+  if eligible and (typed or env.pairAnchor==prior) then
+    local exact,parts=lattice.learnedReading(code,text,true)
+    if typed and parts then
+      local cand=ctx:get_selected_candidate()
+      local kind=cand and cand:get_genuine().type
+      if kind=='phrase' or kind=='user_phrase' or kind=='miro_context' or kind=='miro_favorite' then
+        local first=parts:match('^([a-z]+)%.')
+        if first and #first>=2 then
+          local undo=memory.noteSingle(first,text:sub(1,3),false,true)
+          if env.last then env.last.undoSingle=undo end
+        end
+      end
+    end
+    if exact==code and env.pairAnchor==prior then
+      local undo=memory.pair(ctx:get_property("miro_left"),code,text,manual)
+      if env.last then env.last.undoPair=undo end
+    end
   end
   env.pairAnchor=eligible and anchor or nil
   if env.remember then ctx:set_property("miro_left",eligible and text or "") end
