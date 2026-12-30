@@ -1016,7 +1016,7 @@ local function translations(env,code,resolver,homophones)
       -- Keep the alternative independent of the last accepted sentence.
       -- The main translator still scores the current context.
       options:set("contextual_suggestions",ConfigValue(false).element)
-      options:set("max_sentences",ConfigValue(4).element)
+      options:set("max_sentences",ConfigValue(8).element)
       options:set("sentence_cutoff_threshold",ConfigValue(0.5).element)
     end
     local name="miro/"..resolver
@@ -1194,6 +1194,15 @@ local function alternative(env,parts,top,short)
         local split=b and #b<#parts[n] and parts[n]:sub(-#b)==b and
                     not (syllables[a] and syllables[b])
         return text,split and #first>#text and first:sub(1,6)==text:sub(1,6)
+      elseif short>=3 and size>=4 and n-size==2 and syllables[parts[size]] and
+             syllables[parts[n-1]] and not syllables[parts[n]] then
+        -- A verified prefix can also end in a two-character word with
+        -- just the last initial, e.g. 推动新技术 + ying y.
+        local word,kind=translate(env,parts[n-1]..parts[n],true)
+        if kind=="phrase" and #word==6 then
+          local text=newReading(item.text..word,parts,top)
+          if text then return text end
+        end
       elseif size<=n-2 and not syllables[parts[1]] and syllables[parts[size-1]] and syllables[parts[size]] then
         local text=newReading(item.text..first:sub(3*size+1),parts,top)
         if text then return text end
@@ -1203,7 +1212,7 @@ local function alternative(env,parts,top,short)
       end
     end
   end
-  if short>5 then return end
+  if short>10 then return end
   -- Only the secondary query sees separators. Rime can still split a
   -- syllable inside them, so check its actual preedit as well.
   local initials=short==4 and n>=6 and env.short and #first==n*3 and
@@ -1241,12 +1250,12 @@ end
 function M.mixedAlternative(env,raw,top)
   -- Reserve time for the service response. A synchronous Rime query can
   -- finish late, in which case it must leave the menu unchanged.
-  if env.noAlternative or keyStart and os.clock()-keyStart>0.0065 then return end
+  if env.noAlternative or keyStart and os.clock()-keyStart>0.010 then return end
   local parts,short=mixedParts(env.graph,#raw)
   if not parts or #parts<5 or (#raw<10 and short<2) then return end
   local ok,text,strong=pcall(alternative,env,parts,top,short)
   if not ok then env.noAlternative=true return end
-  if text and (not keyStart or os.clock()-keyStart<=0.0085) then
+  if text and (not keyStart or os.clock()-keyStart<=0.013) then
     return text,table.concat(parts," "),strong
   end
 end

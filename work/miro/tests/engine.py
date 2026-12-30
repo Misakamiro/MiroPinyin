@@ -31,13 +31,9 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             body=lattice.read_text('utf8')
             start='function M.mixedAlternative(env,raw,top)\n'
             assert body.count(start)==1
-            clock="""  local mode=env.engine.context:get_property('test_late')
+            clock="""  local times=env.engine.context:get_property('test_elapsed'):gmatch('[%d.]+')
   local keyStart=0
-  local os={clock=function()
-    local elapsed=mode=='1' and 1 or 0
-    if mode=='2' then mode='1' end
-    return elapsed
-  end}
+  local os={clock=function() return tonumber(times() or '0') end}
 """
             lattice.write_text(body.replace(start,start+clock),'utf8')
             rank=lab/'lua/miro_rank.lua'
@@ -208,6 +204,10 @@ def main():
             assert api.RimeGetProperty(session,b'test_config',value,len(value)) and value.value
             return value.value
         before=settings()
+        for code,goal in [('zaibwchayxdbanpfsduoshaofen','在帮我查一下豆瓣评分是多少分'),
+                          ('tdxinjshuyingy','推动新技术应用'),('quzhongghkong','去中国航空')]:
+            items=enter(code)
+            assert goal in items[:4],(code,items)
         # A plausible mixed spelling can also be a typo. Keep complete
         # short repairs at the last position of an already full page.
         for code,goal in [('yusnxuke','原许可'),('zohubianhen','周边很'),
@@ -216,11 +216,11 @@ def main():
             assert len(items)==7 and items[-1]==goal,(code,items)
         # The adjacent initials c and y belong to different words. The
         # primary parse must keep 尺寸 even without the secondary search.
-        api.RimeSetProperty(session,b'test_late',b'1')
+        api.RimeSetProperty(session,b'test_elapsed',b'0.011')
         items=enter('duipingmuchicyshenme')
         assert items[0]=='对屏幕尺寸有什么',items
         assert enter('jiaqiangduisdshifeng')[0]=='加强对师德师风'
-        api.RimeSetProperty(session,b'test_late',b'')
+        api.RimeSetProperty(session,b'test_elapsed',b'')
         assert enter('jiudiandizsshenme')[0]=='酒店地址是什么'
         for code,goal in [('woxiangdkyx','我想打开游戏'),('woxiangxgmm','我想修改密码'),
                           ('mingtyqchifan','明天一起吃饭'),('mingtyqichifan','明天一起吃饭'),
@@ -240,9 +240,9 @@ def main():
         assert enter('wmtxyqkandianying')[0]=='我们同学一起看电影'
         for code,goal in [('yucsgongnenghe','与城市功能和'),('jiuddedzs','酒店的地址是'),
                           ('wozdnli','我知道那里')]:
-            api.RimeSetProperty(session,b'test_late',b'1')
+            api.RimeSetProperty(session,b'test_elapsed',b'0.011')
             late=enter(code)
-            api.RimeSetProperty(session,b'test_late',b'')
+            api.RimeSetProperty(session,b'test_elapsed',b'')
             items=enter(code)
             assert items[0]==late[0] and goal in items[:4] and items.count(goal)==1,(code,late,items)
             if code=='yucsgongnenghe':
@@ -258,18 +258,19 @@ def main():
         # every typed letter, including the two adjacent initials.
         for code,goal in [('zhuangxzyequ','装卸作业区'),('geintuijianyxia','给您推荐一下'),
                           ('tjiancaishishenm','推荐菜是什么'),('youshenmetuijc','有什么推荐菜')]:
-            api.RimeSetProperty(session,b'test_late',b'1')
+            api.RimeSetProperty(session,b'test_elapsed',b'0.0101')
             late=enter(code)
             assert goal not in late,(code,late)
             if code=='zhuangxzyequ':
                 assert late[0]=='装修专业去' and '装卸作业' in late,late
-                api.RimeSetProperty(session,b'test_late',b'2')
+                api.RimeSetProperty(session,b'test_elapsed',b'0.010,0.0131')
                 assert enter(code)==late,'A late lookup changed the page'
-            api.RimeSetProperty(session,b'test_late',b'')
+            api.RimeSetProperty(session,b'test_elapsed',b'0.010,0.013')
             items=enter(code)
             assert items[0]==late[0] and goal in items[1:3] and items.count(goal)==1,(code,late,items)
             keypress(str(items.index(goal)+1))
             assert commit()==goal
+        api.RimeSetProperty(session,b'test_elapsed',b'')
         assert enter('gongsyemshuo')[0]=='公司也没说'
         after=settings()
         assert before==after,(before,after)
