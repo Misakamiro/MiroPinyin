@@ -26,7 +26,7 @@ function M.forget()
   keyStart=nil
   for env in pairs(sessions) do
     env.previous,env.exact,env.prefixRaw,env.graph={},{},nil,nil
-    env.resolver,env.wordResolver=nil,nil
+    env.resolver,env.wordResolver,env.mixedResolver=nil,nil,nil
   end
 end
 local function bin(key,suffix)
@@ -1002,23 +1002,44 @@ function M.tail(env,raw,first,seen,started)
   return finishSyllable(env,raw,seen)
 end
 
-local function translate(env,code,wordOnly)
-  local resolver=wordOnly and "wordResolver" or "resolver"
+local function translations(env,code,resolver,homophones)
   if not env[resolver] then
-    local schema=Schema(env.engine.schema.schema_id)
-    schema.config:set_bool("translator/enable_user_dict",false)
-    schema.config:set_bool("translator/enable_completion",false)
-    if wordOnly then schema.config:set_bool("translator/enable_sentence",false) end
-    env[resolver]=Component.Translator(env.engine,schema,"translator","script_translator")
+    -- Schema(id) shares its config with the active session. Keep the
+    -- helper's lookup options out of the main translator and its siblings.
+    local cfg=env.engine.schema.config
+    local source,options=cfg:get_map("translator"),ConfigMap()
+    for _,key in ipairs(source:keys()) do options:set(key,source:get(key)) end
+    options:set("enable_user_dict",ConfigValue(false).element)
+    options:set("enable_completion",ConfigValue(false).element)
+    if resolver=="wordResolver" then options:set("enable_sentence",ConfigValue(false).element) end
+    if resolver=="mixedResolver" then
+      -- Keep the alternative independent of the last accepted sentence.
+      -- The main translator still scores the current context.
+      options:set("contextual_suggestions",ConfigValue(false).element)
+      options:set("max_sentences",ConfigValue(4).element)
+      options:set("sentence_cutoff_threshold",ConfigValue(0.5).element)
+    end
+    local name="miro/"..resolver
+    cfg:set_map(name,options)
+    env[resolver]=Component.Translator(env.engine,name,"script_translator")
   end
+  if homophones then env[resolver].max_homophones=homophones end
   local segment=Segment(0,#code)
   segment.tags=Set{"abc"}
-  local query=env[resolver]:query(code,segment)
+  return env[resolver]:query(code,segment)
+end
+local function translate(env,code,wordOnly,preferred)
+  local query=translations(env,code,wordOnly and "wordResolver" or "resolver")
   if not query then return end
+  local first,seen=nil,0
   for cand in query:iter() do
-    if cand.start==0 and cand._end==#code and cand.type~="completion" then return cand.text,cand.type end
-    break
+    if cand.start~=0 or cand._end~=#code or cand.type=="completion" then break end
+    if not preferred or cand.type~="phrase" or cand.text==preferred then return cand.text,cand.type end
+    first=first or cand.text
+    seen=seen+1
+    if seen==6 then break end
   end
+  if first then return first,"phrase" end
 end
 -- A partial candidate may leave the vowel of an unfinished syllable
 -- behind. Require a change from the dictionary leader or an attested
@@ -1102,7 +1123,7 @@ local function mixedParts(graph,pos)
     table.insert(parts,1,code)
     pos=pos-#code
   end
-  if short<=5 and #parts>=short+2 then return parts,short,consecutive end
+  if #parts>=short+2 then return parts,short,consecutive end
 end
 
 local function soundOf(char,part)
@@ -1121,6 +1142,113 @@ local function publicWord(env,key,word)
   local block=shortBlock(env.short,hash)
   local weight=block and block:match("\n"..key..":"..word..":(%d+)\n")
   return weight and tonumber(weight)
+end
+
+-- Rank a four-initial suffix only among real phrases. If the phrase lacks
+-- a frequency, require separate support for both two-character words.
+local function suffixWeight(env,parts,word)
+  if #word~=12 then return 0 end
+  local codes={}
+  for i=1,4 do
+    codes[i]=soundOf(word:sub(3*i-2,3*i),parts[#parts-4+i])
+    if not codes[i] then return 0 end
+  end
+  if (publicWord(env,table.concat(codes),word) or 0)>=3000 then return math.huge end
+  local left=publicWord(env,codes[1]..codes[2],word:sub(1,6))
+  local right=publicWord(env,codes[3]..codes[4],word:sub(7))
+  return math.min(left or 0,right or 0)
+end
+
+local function newReading(text,parts,top)
+  if #text~=3*#parts then return end
+  for _,item in ipairs(top) do if item.text==text then return end end
+  for i,part in ipairs(parts) do
+    if not soundOf(text:sub(3*i-2,3*i),part) then return end
+  end
+  return text
+end
+
+-- Reuse an intact phrase in the menu, e.g. t jian cai + shi shen m.
+-- Two final initials may also finish a phrase already started on the page.
+local function alternative(env,parts,top,short)
+  local n,first=#parts,top[1].text
+  local tail
+  for i=2,#top do
+    local item=top[i]
+    local size=#item.text//3
+    if size>=3 and size<n and item:get_genuine().type=="phrase" and
+       item._end==#table.concat(parts,"",1,size) then
+      if short>=2 and size>=4 and n-size>=2 and n-size<=5 and
+         syllables[parts[n-1]] and syllables[parts[n]] and
+         (syllables[parts[1]] or first:sub(1,6)==item.text:sub(1,6)) then
+        -- Prefer the part the original sentence already got right if the
+        -- dictionary confirms it (e.g. 是什么 before an extra final letter).
+        local suffix=#first>n*3 and first:sub(1,#item.text)==item.text and first:sub(#item.text+1,n*3)
+        local word,kind=translate(env,table.concat(parts,"",size+1),true,suffix)
+        if kind~="phrase" then return end
+        local text=newReading(item.text..word,parts,top)
+        if not text then return end
+        -- Both pieces must be dictionary phrases. Only correct an extra
+        -- split in the last full syllable, never two valid syllables.
+        local a,b=(top[1].preedit or ""):match("([a-z]+) ([a-z]+)$")
+        local split=b and #b<#parts[n] and parts[n]:sub(-#b)==b and
+                    not (syllables[a] and syllables[b])
+        return text,split and #first>#text and first:sub(1,6)==text:sub(1,6)
+      elseif size<=n-2 and not syllables[parts[1]] and syllables[parts[size-1]] and syllables[parts[size]] then
+        local text=newReading(item.text..first:sub(3*size+1),parts,top)
+        if text then return text end
+      elseif #first==n*3 and size==n-1 and not syllables[parts[n]] and not syllables[parts[n-1]] and
+             syllables[parts[n-2]] and item.text==first:sub(1,-4) then
+        tail=first:sub(-9,-4)
+      end
+    end
+  end
+  if short>5 then return end
+  -- Only the secondary query sees separators. Rime can still split a
+  -- syllable inside them, so check its actual preedit as well.
+  local initials=short==4 and n>=6 and env.short and #first==n*3 and
+    not syllables[parts[n-3]] and not syllables[parts[n-2]] and
+    not syllables[parts[n-1]] and not syllables[parts[n]] and
+    (publicWord(env,table.concat(parts,"",1,n-4),first:sub(1,-13)) or 0)>=3000
+  local code=table.concat(parts,"'",initials and n-3 or tail and n-2 or 1)
+  -- When initials outnumber full syllables, bound the number of different
+  -- readings at each word boundary before the grammar scores the sentence.
+  local query=translations(env,code,"mixedResolver",short*2>n and 1 or 2)
+  if not query then return end
+  local seen,best,weight=0,nil,0
+  for cand in query:iter() do
+    if cand._end~=#code or seen==8 then break end
+    seen=seen+1
+    if cand.preedit==code then
+      local text
+      if initials then
+        if cand.type=="phrase" then
+          local score=suffixWeight(env,parts,cand.text)
+          if score>weight then best,weight=cand.text,score end
+          if weight==math.huge then break end
+        end
+      elseif tail then
+        if cand.type=="phrase" and cand.text:sub(1,6)==tail then
+          text=first:sub(1,-10)..cand.text
+        end
+      elseif cand.type=="sentence" or cand.type=="phrase" then text=cand.text end
+      if text and newReading(text,parts,top) then return text end
+    end
+  end
+  if best and weight>=3000 then return newReading(first:sub(1,-13)..best,parts,top) end
+end
+
+function M.mixedAlternative(env,raw,top)
+  -- Reserve time for the service response. A synchronous Rime query can
+  -- finish late, in which case it must leave the menu unchanged.
+  if env.noAlternative or keyStart and os.clock()-keyStart>0.0065 then return end
+  local parts,short=mixedParts(env.graph,#raw)
+  if not parts or #parts<5 or (#raw<10 and short<2) then return end
+  local ok,text,strong=pcall(alternative,env,parts,top,short)
+  if not ok then env.noAlternative=true return end
+  if text and (not keyStart or os.clock()-keyStart<=0.0085) then
+    return text,table.concat(parts," "),strong
+  end
 end
 
 -- For a public four-character term, the first two committed characters
@@ -1379,6 +1507,8 @@ function M.mixed(env,raw,first,topics)
   local parts,short,multiple=mixedParts(env.graph,#raw)
   if not parts then return end
   state.longMixed=short>0 and #parts>=5 and #raw>=10 and state.broken~=nil
+  -- The expansion limit must not disable the no-learning guard above.
+  if short>5 then return end
   local matched,display=topicEnding(env,raw,topics)
   if matched then return {matched},{},display,kind=="sentence" and #first.text>#matched end
   if kind=="phrase" then return end
@@ -1415,9 +1545,20 @@ function M.mixed(env,raw,first,topics)
       local single=syllables[parts[i+1]] and original[pos] and original[pos][1]==part
       if split and not single and not spelling[i+1] and (not hit or hit.tail==0 and (hit.head<=i-from+1 or from==i-1 and not syllables[parts[i+1]])) then
         local phrase=fragment(env,parts,i)
-        if phrase then
-          hit,from=phrase,i
+        -- Two bare initials may straddle a boundary (chi c | y shen me).
+        -- Do not split a phrase anchored by later full syllables (s d shi feng).
+        if phrase and phrase.head==2 and hit and hit.weight>=3000 and hit.head==#hit.sounds and
+           hit.head==i-from+1 and first.text:sub(3*from-2,3*i)==hit.word and
+           not syllables[parts[i+1]] and syllables[parts[i+2]] and syllables[parts[i+3]] then
+          local right=fragment(env,parts,i+1)
+          if right and right.head>=3 then
+            for j,sound in ipairs(right.sounds) do
+              spelling[i+j]=sound
+              letters[i+j]=right.word:sub(j*3-2,j*3)
+            end
+          end
         end
+        if phrase and not spelling[i+1] then hit,from=phrase,i end
       end
       if hit and single and hit.tail==0 and hit.head<#hit.sounds and from+hit.head-1==i and
          hit.word:sub(hit.head*3-2,hit.head*3)~=original[pos][2] then hit=nil end

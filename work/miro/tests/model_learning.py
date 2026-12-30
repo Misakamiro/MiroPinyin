@@ -73,6 +73,14 @@ def worker(phase):
             assert '公司也没说:user_phrase' in prop(b'test_types'),'Full spelling must still learn'
             e.enter('gongsyemeishuo')
             assert '公司也没说:user_phrase' not in prop(b'test_types'),'Mixed spelling read the user dictionary'
+            # Six initials exceed the local phrase expansion budget. This
+            # must not make a native sentence into a persistent user phrase.
+            word='我们同学一起看电影'
+            assert e.enter('wmtxyqkandianying')[0]==word and word+':sentence' in prop(b'test_types')
+            e.keypress(' ')
+            assert e.commit()==word
+            e.enter('womentongxueyiqikandianying')
+            assert word+':user_phrase' not in prop(b'test_types'),'Dense mixed spelling trained the entire sentence'
             return
         if phase=='page':
             # Keep Rime's separate user dictionary from masking a missed

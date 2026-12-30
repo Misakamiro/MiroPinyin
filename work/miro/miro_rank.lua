@@ -1033,7 +1033,7 @@ function M.func(input,env)
   local nextItem=distinct(input)
   local function flush()
     local initial=top[1]
-    local protected,alternative
+    local protected,alternative,moreMixed
     local review,partner,originalThird
     if offset==0 then
       protected,alternative=rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
@@ -1092,16 +1092,21 @@ function M.func(input,env)
     end
     -- Keep verified spelling repairs and manual selections ahead of an
     -- alternative reading of a consonant as an intentional initial.
-    if initial and top[1]==initial and offset==0 and #raw>=8 and not explicit and
+    if initial and top[1]==initial and offset==0 and #raw>=7 and not explicit and
        not retry and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
-      if #raw<=48 and mixed(top,env,raw,prior) then ctx:set_property("miro_span","") end
+      if #raw>=8 and #raw<=48 and mixed(top,env,raw,prior) then ctx:set_property("miro_span","") end
       -- Avoid storing a generated sentence as one user phrase. Keep
       -- lookups, existing phrases and the short-word learning path intact.
       local full=state and state.valid and #raw>=16 and utf8.len(initial.text)>=7
-      if state and (state.longMixed or full) and top[1]==initial and initial._end==#raw and
-         #initial.text>12 and initial:get_genuine().type=='sentence' then
+      local kind=initial._end==#raw and initial:get_genuine().type
+      if state and (state.longMixed or full) and top[1]==initial and
+         #initial.text>12 and kind=='sentence' then
         top[1]=Candidate('miro_context',0,#raw,initial.text,initial.comment)
         top[1].preedit=initial.preedit
+      end
+      if state and state.broken and not state.valid and state.mix and
+         (kind=='sentence' or kind=='user_phrase' and top[1]==initial) then
+        moreMixed=top[1]
       end
     end
     if #raw>=2 and #raw<=6 and prior~='' and not retry and not env.acronyms[raw] and
@@ -1145,6 +1150,25 @@ function M.func(input,env)
     end
     if env.short and not retry and offset==0 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
       offerRepairs(top,env,raw,state,initial,protected,explicit and recent,#top>=limit and nextItem,prior)
+    end
+    if moreMixed and top[1]==moreMixed then
+      local slot=moreMixed.type=='miro_suggestion' and 3 or 2
+      while slot<4 and top[slot] and top[slot].type=='miro_suggestion' do slot=slot+1 end
+      -- offerRepairs may have just filled the last slot with a complete
+      -- correction. Do not push it off the page for an optional sentence.
+      local page=env.engine.schema.page_size or 7
+      if slot<=page and (not top[page] or top[page]._end<#raw) then
+        local text,display,strong=lattice.mixedAlternative(env,raw,top)
+        if text then
+          local item=Candidate('miro_suggestion',0,#raw,text,'')
+          item.preedit=display
+          if strong and moreMixed.type=='miro_context' then
+            top[1],item=item,top[1]
+            ctx:set_property('miro_span','')
+          end
+          table.insert(top,math.min(slot,#top+1),item)
+        end
+      end
     end
     for _,cand in ipairs(top) do
       if not emitted[cand.text] then emitted[cand.text]=true emit(retry and tentative(cand,raw) or cand) end

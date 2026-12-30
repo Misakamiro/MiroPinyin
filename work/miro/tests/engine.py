@@ -25,6 +25,34 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             start='function M.search(env,raw,first,prior,started)\n'
             assert body.count(start)==1
             lattice.write_text(body.replace(start,start+'  if true then return end\n'),'utf8')
+        if '--mixed-sentences' in sys.argv:
+            # Reproduce both sides of the deadline without depending on CI load.
+            lattice=lab/'lua/miro_lattice.lua'
+            body=lattice.read_text('utf8')
+            start='function M.mixedAlternative(env,raw,top)\n'
+            assert body.count(start)==1
+            clock="""  local mode=env.engine.context:get_property('test_late')
+  local keyStart=0
+  local os={clock=function()
+    local elapsed=mode=='1' and 1 or 0
+    if mode=='2' then mode='1' end
+    return elapsed
+  end}
+"""
+            lattice.write_text(body.replace(start,start+clock),'utf8')
+            rank=lab/'lua/miro_rank.lua'
+            start='function M.func(input,env)\n'
+            body=rank.read_text('utf8')
+            assert body.count(start)==1
+            rank.write_text(body.replace(start,start+"""
+  local cfg=env.engine.schema.config
+  local fields={}
+  for i,k in ipairs({'enable_user_dict','enable_completion','enable_sentence','max_homophones',
+                    'max_sentences','sentence_cutoff_threshold'}) do
+    fields[i]=tostring(cfg:get_string('translator/'..k))
+  end
+  env.engine.context:set_property('test_config',table.concat(fields,'|'))
+"""),'utf8')
         if '--preview-depth' in sys.argv:
             assert 'lua_filter@*miro_long_word' in (lab/'build/rime_ice.schema.yaml').read_text('utf8')
             check=Path(__file__).with_name('preview_depth.lua')
@@ -173,6 +201,80 @@ def measure():
 
 def main():
     global cases
+    if '--mixed-sentences' in sys.argv:
+        def settings():
+            enter('ni')
+            value=ct.create_string_buffer(256)
+            assert api.RimeGetProperty(session,b'test_config',value,len(value)) and value.value
+            return value.value
+        before=settings()
+        # A plausible mixed spelling can also be a typo. Keep complete
+        # short repairs at the last position of an already full page.
+        for code,goal in [('yusnxuke','原许可'),('zohubianhen','周边很'),
+                          ('shigugonng','是故宫'),('wwntile','问题了')]:
+            items=enter(code)
+            assert len(items)==7 and items[-1]==goal,(code,items)
+        # The adjacent initials c and y belong to different words. The
+        # primary parse must keep 尺寸 even without the secondary search.
+        api.RimeSetProperty(session,b'test_late',b'1')
+        items=enter('duipingmuchicyshenme')
+        assert items[0]=='对屏幕尺寸有什么',items
+        assert enter('jiaqiangduisdshifeng')[0]=='加强对师德师风'
+        api.RimeSetProperty(session,b'test_late',b'')
+        assert enter('jiudiandizsshenme')[0]=='酒店地址是什么'
+        for code,goal in [('woxiangdkyx','我想打开游戏'),('woxiangxgmm','我想修改密码'),
+                          ('mingtyqchifan','明天一起吃饭'),('mingtyqichifan','明天一起吃饭'),
+                          ('jtwsyqchifan','今天晚上一起吃饭'),('jintwshangyiqichifan','今天晚上一起吃饭'),
+                          ('jtwsyqkandianying','今天晚上一起看电影'),('zheggnengzenmeyong','这个功能怎么用')]:
+            items=enter(code)
+            assert goal in items[:4] and items.count(goal)==1,(code,items)
+            if code in ('jtwsyqchifan','zheggnengzenmeyong'):
+                assert items[0]==goal,(code,items)
+                context=Context(ct.sizeof(Context)-4)
+                assert api.RimeGetContext(session,ct.byref(context))
+                try:
+                    assert context.f.decode().replace(' ','')==code
+                finally:
+                    api.RimeFreeContext(ct.byref(context))
+        assert enter('nintqingchuma')[0]=='你能听清楚吗'
+        assert enter('wmtxyqkandianying')[0]=='我们同学一起看电影'
+        for code,goal in [('yucsgongnenghe','与城市功能和'),('jiuddedzs','酒店的地址是'),
+                          ('wozdnli','我知道那里')]:
+            api.RimeSetProperty(session,b'test_late',b'1')
+            late=enter(code)
+            api.RimeSetProperty(session,b'test_late',b'')
+            items=enter(code)
+            assert items[0]==late[0] and goal in items[:4] and items.count(goal)==1,(code,late,items)
+            if code=='yucsgongnenghe':
+                assert items[:3]==late[:3] and goal==items[3],items
+            else:
+                # An existing Rime user phrase still has priority on the
+                # next entry, but must not hide the other complete reading.
+                keypress(' ')
+                assert commit()==items[0]
+                again=enter(code)
+                assert again[0]==items[0] and goal in again[:4],(code,items,again)
+        # Keep a plausible first reading. A full alternative must consume
+        # every typed letter, including the two adjacent initials.
+        for code,goal in [('zhuangxzyequ','装卸作业区'),('geintuijianyxia','给您推荐一下'),
+                          ('tjiancaishishenm','推荐菜是什么'),('youshenmetuijc','有什么推荐菜')]:
+            api.RimeSetProperty(session,b'test_late',b'1')
+            late=enter(code)
+            assert goal not in late,(code,late)
+            if code=='zhuangxzyequ':
+                assert late[0]=='装修专业去' and '装卸作业' in late,late
+                api.RimeSetProperty(session,b'test_late',b'2')
+                assert enter(code)==late,'A late lookup changed the page'
+            api.RimeSetProperty(session,b'test_late',b'')
+            items=enter(code)
+            assert items[0]==late[0] and goal in items[1:3] and items.count(goal)==1,(code,late,items)
+            keypress(str(items.index(goal)+1))
+            assert commit()==goal
+        assert enter('gongsyemshuo')[0]=='公司也没说'
+        after=settings()
+        assert before==after,(before,after)
+        print('PASS mixed sentence alternatives, initial boundaries and complete commits')
+        return
     if '--mixed-spelling' in sys.argv:
         # Verify these boundaries before any deliberate selection changes Rime's history.
         for code,goal in [('meihshuodezhongdian','美好生活的重点'),('hengxingweinifwu','很高兴为你服务')]:
