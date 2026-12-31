@@ -122,17 +122,21 @@ impl Model {
             .iter()
             .map(|s| s.chars().map(encode).collect())
             .collect();
-        let mut cache = match self.cache.take() {
-            Some(c) if c.prior == prior && c.paths.len() < 96 => c,
-            _ => self.empty(prior)?,
+        let width = bodies.iter().map(Vec::len).max().unwrap();
+        // A prefix-only cache is exact for consecutive single characters.
+        // Score the first word with its prefix to preserve cold-run scores.
+        let (mut cache, old) = match self.cache.take() {
+            Some(c)
+                if c.prior == prior
+                    && c.paths.len() < 96
+                    && (width == 1 || !c.paths.is_empty()) =>
+            {
+                let old = c.prior.len() + c.paths.len();
+                (c, old)
+            }
+            _ => (self.empty(prior)?, 0),
         };
         let root = cache.prior.len();
-        let old = if cache.paths.is_empty() {
-            0
-        } else {
-            root + cache.paths.len()
-        };
-        let width = bodies.iter().map(Vec::len).max().unwrap();
         let mut ids = vec![0; pool.len() * width];
         let mut parents = ids.clone();
         let mut lengths = Vec::with_capacity(pool.len());
@@ -204,9 +208,7 @@ impl Model {
             result.remove("next_h").ok_or("no h")?,
             result.remove("next_z").ok_or("no z")?,
         ];
-        if !cache.paths.is_empty() {
-            self.cache = Some(cache);
-        }
+        self.cache = Some(cache);
         Ok(scores)
     }
 }
@@ -230,11 +232,36 @@ pub fn winner(scores: &[f32], width: usize) -> usize {
     best
 }
 
-// With a longer confirmed prefix, accept a clear single-character winner
-// only if it beats every rival and is plausible on its own.
+// New contenders need a clear lead over the entire page. Otherwise
+// retain the previous shortlist and its stricter third-place rule.
 fn context_winner(prior: &str, scores: &[f32], width: usize) -> usize {
+    if width != 1 {
+        return winner(scores, width);
+    }
+    let long = prior.chars().count() >= 4;
+    for i in 1..scores.len() {
+        let lead = if scores[i] >= -5.0 && scores[i] > scores[0] + 2.5 {
+            1.5
+        } else if i >= 3 && scores[i] >= -6.0 {
+            if long {
+                2.5
+            } else {
+                3.0
+            }
+        } else {
+            continue;
+        };
+        if scores
+            .iter()
+            .enumerate()
+            .all(|(j, &score)| i == j || scores[i] > score + lead)
+        {
+            return i;
+        }
+    }
+    let scores = &scores[..scores.len().min(3)];
     let current = winner(scores, width);
-    if current != 0 || width != 1 || prior.chars().count() < 4 {
+    if current != 0 || !long {
         return current;
     }
     for i in 1..scores.len() {
@@ -282,6 +309,26 @@ fn sentence_pair(request: &str) -> Option<([&str; 2], f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires IME_BIN pointing to an extracted test runtime"]
+    fn reuse_single_context_without_changing_scores() -> Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var_os("IME_BIN").unwrap()).join("miro-lm");
+        let mut model = Model::load(&dir.join("onnxruntime.dll"), &dir, "v2")?;
+        let prior = "给您";
+        let next = ["退", "推", "腿", "褪", "蜕"];
+        let words = ["推荐", "退件"];
+        let expected = model.score(prior, &next)?;
+        model.clear();
+        let expected_words = model.score(prior, &words)?;
+        model.clear();
+        model.score(prior, &["突", "图", "土"])?;
+        assert!(model.cache.as_ref().is_some_and(|c| c.paths.is_empty()));
+        assert_eq!(model.score(prior, &next)?, expected);
+        assert_eq!(model.score(prior, &words)?, expected_words);
+        model.clear();
+        assert!(model.cache.is_none());
+        Ok(())
+    }
     #[test]
     fn only_equal_complete_sentence_pairs_can_be_scored() {
         assert_eq!(
@@ -337,6 +384,23 @@ mod tests {
         assert_eq!(context_winner("我想知道", &[-7.0, -5.0, -4.0], 1), 0);
         assert_eq!(context_winner("我想知道", &[-7.0, -4.75], 1), 0);
         assert_eq!(context_winner("我想知道", &[-7.0, -5.0], 2), 1);
+    }
+    #[test]
+    fn a_tail_character_needs_a_clear_lead_over_the_page() {
+        let ambiguous = [-8.0, -6.8, -7.5, -3.0, -3.2, -8.1, -6.0];
+        assert_eq!(context_winner("现在出发", &ambiguous, 1), 0);
+        let clear = [-8.0, -6.8, -7.5, -6.3, -7.2, -8.1, -3.0];
+        assert_eq!(context_winner("现在出发", &clear, 1), 6);
+    }
+    #[test]
+    fn a_likely_character_must_beat_the_lead_and_the_nearest_rival() {
+        let scores = [-6.9, -4.8, -3.0, -7.0, -9.1];
+        assert_eq!(context_winner("确保相关", &scores, 1), 2);
+        assert_eq!(context_winner("确保相关", &[-6.9, -4.5, -3.0, -7.0], 1), 0);
+        assert_eq!(context_winner("确保相关", &[-6.9, -4.8, -3.0, -3.1], 1), 0);
+        assert_eq!(context_winner("附近", &[-7.8, -8.0, -6.5, -4.9], 1), 3);
+        assert_eq!(context_winner("附近", &[-7.4, -8.0, -6.5, -4.9], 1), 0);
+        assert_eq!(context_winner("附近", &[-8.2, -8.0, -6.9, -5.1], 1), 0);
     }
     #[test]
     fn prior_stops_at_clause_and_needs_two_han_characters() {
@@ -449,7 +513,10 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
             return 0;
         }
         let pool = words.split('|').take(12).collect::<Vec<_>>();
-        if pool.len() > 4 || pool.iter().map(|s| s.chars().count()).sum::<usize>() > 32 {
+        let singles = pool.iter().all(|word| word.chars().count() == 1);
+        if pool.len() > (if singles { 9 } else { 4 })
+            || pool.iter().map(|s| s.chars().count()).sum::<usize>() > 32
+        {
             return 0;
         }
         let Ok(mut slot) = SHARED.try_lock() else {
@@ -465,8 +532,16 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
         if known < 2 {
             return 0;
         }
-        match m.score(prior, &pool[..known]) {
-            Ok(scores) if start.elapsed().as_micros() <= 1500 => {
+        let count = if singles { pool.len() } else { known };
+        match m.score(prior, &pool[..count]) {
+            Ok(mut scores) if start.elapsed().as_micros() <= 1500 => {
+                if singles && known < count {
+                    for i in known..count {
+                        if !m.vocab.contains_key(&pool[i].chars().next().unwrap()) {
+                            scores[i] = f32::NEG_INFINITY;
+                        }
+                    }
+                }
                 context_winner(prior, &scores, pool[0].chars().count())
             }
             _ => {

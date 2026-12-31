@@ -81,6 +81,18 @@ local function shortBlock(body,value)
   return "\n"..body:sub(first+1,last)
 end
 
+-- Keep a public index block on the active spelling node. Editing that
+-- prefix or forgetting the input context discards the node and the block.
+local function wordBlock(env,key)
+  local state=env.prefixRaw==key and env.graph[#key]
+  if state and state.wordBlock then return state.wordBlock end
+  local hash=fingerprint(key)
+  local block=''
+  if possible(env.short,hash,bitBytes) then block=shortBlock(env.short,hash) end
+  if state then state.wordBlock=block end
+  return block
+end
+
 function M.init(env)
   env.lex_path=rime_api.get_user_data_dir().."/miro_lex.idx"
   local f=io.open(env.lex_path,"rb")
@@ -174,9 +186,7 @@ function M.contains(env,key,word)
   if not env.offsets or (env.prefixRaw==key and not complete(env,key)) then return false end
   local needle="\n"..key..":"..word..":"
   if env.short and #key<=12 then
-    local hash=fingerprint(key)
-    if not possible(env.short,hash,bitBytes) then return false end
-    local block=shortBlock(env.short,hash)
+    local block=wordBlock(env,key)
     if block then return block:find(needle,1,true)~=nil end
   end
   return bucket(env,key,false):find(needle,1,true)~=nil
@@ -1143,9 +1153,7 @@ end
 -- e.g. 参观的 and 餐馆的. Check the syllable boundaries for both.
 local function publicWord(env,key,word)
   if #key>24 then return end
-  local hash=fingerprint(key)
-  if not possible(env.short,hash,bitBytes) then return end
-  local block=shortBlock(env.short,hash)
+  local block=wordBlock(env,key)
   local weight=block and block:match("\n"..key..":"..word..":(%d+)\n")
   return weight and tonumber(weight)
 end
@@ -1164,10 +1172,19 @@ function M.rareReading(env,raw,char)
   end
 end
 
-function M.comparableFrequency(env,raw,head,current)
-  if #current~=3 then return false end
+function M.comparableFrequency(env,raw,head,current,factor)
+  if not env.short or #current~=3 then return false end
   local a,b=publicWord(env,raw,head),publicWord(env,raw,current)
-  return a and b and a*4>=b
+  if not a or not b then return false end
+  -- A spaced repeat alone should not displace a very common reading.
+  if factor==4 and b>=1000000 then factor=3 end
+  return a*(factor or 4)>=b
+end
+
+function M.commonOpening(env,raw,word,current)
+  if not env.short or not syllables[raw] or #word~=3 then return end
+  local a,b=publicWord(env,raw,word),publicWord(env,raw,current)
+  return a and b and a>=50000 and a>=b*5 and not M.rareReading(env,raw,word)
 end
 
 -- Rank a four-initial suffix only among real phrases. If the phrase lacks
@@ -1330,15 +1347,22 @@ function M.suffixHead(env,raw,prior,confirmed)
   if #word==3 then
     -- A prefix of a longer phrase can obscure a clear two-character
     -- reading. This fallback has no vote for the first position.
-    local best,score
+    local best,score,rival
     for _,hit in ipairs(lookup(env,code..raw,8)) do
       if #hit[1]==6 and hit[1]:sub(1,3)==last then
         local char=hit[1]:sub(-3)
         if not best then best,score=char,hit[2]
-        elseif char~=best and hit[2]*2>score then return end
+        elseif char~=best and hit[2]*2>score then
+          -- If two common pairs compete, keep the other one visible.
+          if #prior<6 or hit[2]<90000 then return end
+          rival=char
+          break
+        end
       end
     end
-    if best and score>=30000 and M.contains(env,raw,best) then return best end
+    if best and score>=30000 and M.contains(env,raw,best) then
+      return best,#prior>=6 and score or nil,rival
+    end
     return
   end
   local sound=parts:match("%.([a-z]+)$")

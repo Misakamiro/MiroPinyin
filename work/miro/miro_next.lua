@@ -386,7 +386,7 @@ function M.init(env)
                     deleted=0,time=os.time()}
           if #text==3 and (manual~=nil or replaced) and cand.type~='miro_fixed' and
              lattice.learnedReading(raw,text,true)==raw then
-            env.last.undoSingle=memory.noteSingle(raw,text,manual or replaced)
+            env.last.undoSingle=memory.noteSingle(raw,text,manual or replaced,false,prior=='')
             if cand.type=='miro_session' then manual=nil end
           end
         end

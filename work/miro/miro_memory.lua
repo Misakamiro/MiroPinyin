@@ -117,7 +117,7 @@ function M.pair(left,code,text,manual)
 end
 -- One entry per exact syllable. No field text, time or input sequence
 -- is needed, and the table is never included in records or flush().
-function M.noteSingle(code,word,manual,fromWord)
+function M.noteSingle(code,word,manual,fromWord,opening)
   -- Count full word starts separately, keeping only the first character
   -- and syllable. A word, however frequent, cannot qualify on its own.
   local key=code..word
@@ -130,11 +130,25 @@ function M.noteSingle(code,word,manual,fromWord)
   local item=old
   local linked=vote.single and vote.count==3
   if not fromWord or linked then
-    item=old and {last=old.last,chosen=old.chosen,repeated=old.repeated,linked=old.linked} or {}
+    item=old and {chosen=old.chosen,repeated=old.repeated,linked=old.linked,opening=old.opening,
+                  last=old.last,consecutive=old.consecutive} or {}
     if not fromWord then
-      if item.last==word then item.repeated=word end
-      if manual then item.chosen=word end
+      if item.last==word then item.consecutive=word end
       item.last=word
+      if prior and prior.single and (not item.repeated or item.repeated[1]~=word) then
+        -- Keep distinct eligible characters. Even the largest page can
+        -- contain at most nine, so ten suffice to find one missing item.
+        local repeated={word}
+        for _,other in ipairs(item.repeated or {}) do
+          if other~=word then repeated[#repeated+1]=other end
+          if #repeated==10 then break end
+        end
+        item.repeated=repeated
+      end
+      if manual then
+        item.chosen=word
+        if opening then item.opening=true end
+      end
     end
     if linked then item.linked=word end
     singles[code]=item
@@ -146,11 +160,15 @@ function M.noteSingle(code,word,manual,fromWord)
   end
 end
 
+local function wordStart(raw,word)
+  local vote=word and starts[raw..word]
+  return vote and vote.single and vote.count==3
+end
+
 function M.single(env,raw)
   local item=singles[raw]
   if item and env.learn and allowed(env.engine.context) then
-    local vote=item.linked and starts[raw..item.linked]
-    return item.chosen,item.repeated,vote and vote.single and vote.count==3 and item.linked or nil
+    return item,wordStart(raw,item.linked) and item.linked or nil,wordStart(raw,item.chosen)
   end
 end
 

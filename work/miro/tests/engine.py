@@ -86,7 +86,8 @@ if __name__=='__main__' and '--isolated' in sys.argv:
             (lab/'miro_import_pins.tsv').write_text('时间\tshijian\n北京\tbeijing\n汇付\thuiffu\n','utf8')
             import time
             (lab/'miro_choices.stats').write_text(
-                f'1\nzhineng\t智能\t4\t0\t{int(time.time())}\nshijain\t时间\t4\t0\t{int(time.time())}\n','utf8')
+                f'1\nzhineng\t智能\t4\t0\t{int(time.time())}\nshijain\t时间\t4\t0\t{int(time.time())}\n'
+                f'hai\t孩\t4\t0\t{int(time.time())}\nhe\t合\t4\t0\t{int(time.time())}\n','utf8')
         if '--learning-off' in sys.argv:
             schema=lab/'build/rime_ice.schema.yaml'
             body=schema.read_text('utf8')
@@ -706,6 +707,45 @@ def main():
         items=after('gou','构','jian')
         assert items==before[:4]+before[-2:]+['建'],items
         assert before[4] in keypress(0xff56)[1]
+        seed('jing','井京')
+        for i in range(2):
+            if i:
+                assert after('bei','北','jing')[0]=='京'
+                keypress(' ')
+                assert commit()=='京'
+            items=after('fujin','附近','you')
+            keypress(str(items.index('有')+1))
+            assert commit()=='有'
+            items=enter('naxie','附近有')
+            keypress(str(items.index('哪些')+1))
+            assert commit()=='哪些'
+            assert enter('jing','附近有哪些')[0]=='景'
+            keypress(' ')
+            assert commit()=='景'
+        assert after('zhege','这个','jing')[-1]=='景','A matching public hint hid a repeated character'
+        seed('xiang','响像乡相想向')
+        before=after('fuwu','服务','xiang')
+        assert '项目' in before and '项' not in before
+        assert after('ruanjian','软件','xiang')[-1]=='项'
+        keypress('7')
+        assert commit()=='项'
+        assert after('fuwu','服务','xiang')==before[:6]+['项'],'The prediction hid its confirmed first syllable'
+        keypress('7')
+        assert commit()=='项'
+        seed('shi','适十实市时事是')
+        def continuation(first,left,expected):
+            items=after(first,left,'lao' if expected=='师' else 'zhong')
+            part='老' if expected=='师' else '中'
+            keypress(str(items.index(part)+1))
+            assert commit()==part
+            return enter('shi',left+part)
+        for code,left,goal in [('dangqian','当前','式'),('shouke','授课','师')]:
+            page=continuation(code,left,goal)
+            assert goal==page[-1] and goal not in page[:3],(left,page)
+            assert '适' in keypress(0xff56)[1]
+            assert continuation(code,left,goal)==page
+            keypress('7')
+            assert commit()==goal
         print('PASS exact single-character recall after a confirmed segment')
         return
     if '--continuation' in sys.argv:
@@ -1217,7 +1257,7 @@ def main():
             assert commit()=='娱'
             prior=confirmed(('zuijia','最佳'))
             items,request=pool('dao',prior)
-            assert '导' in items[3:7] and request.split('|')==['dao',*items[:2],'导'],(items,request)
+            assert '导' in items[3:7] and request.split('|')[:4]==['dao',*items[:2],'导'],(items,request)
             assert refresh(request,'导')==['导']+[x for x in items if x!='导']
             keypress(' ')
             assert commit()=='导'
@@ -1258,7 +1298,7 @@ def main():
             assert items[0]=='点' and '电' in items and not request,(items,request)
             prior=confirmed(('wangluo','网络'),('anquan','安全'))
             items,request=pool('guan',prior)
-            assert '管' in items and '管' in request.split('|')[1:] and len(request.split('|'))<=4,(items,request)
+            assert '管' in items and '管' in request.split('|')[1:4] and len(request.split('|'))<=len(items)+1,(items,request)
             assert all(len(w)==1 for w in request.split('|')[1:]),request
             assert refresh(request,'管')[0]=='管'
             prior=confirmed(('zhongguo','中国'),('kexue','科学'),('jishu','技术'))
@@ -1275,6 +1315,12 @@ def main():
             assert pool('wei','别的前文')[0][0]!='委'
             prior=confirmed(('baohu','保护'))
             assert pool('he',prior)[0][0]=='和'
+            for raw,left,code,goal in [('shi','是','shen','什'),('na','那','er','儿')]:
+                prior=confirmed((raw,left))
+                items,request=pool(code,prior)
+                assert items[0]==goal and not request,(prior,code,items,request)
+                assert pool(code,prior+'。')[0][0]!=goal
+                assert pool(code,'其他')[0][0]!=goal
             prior=confirmed(('ni','你'),('zhidao','知道'),('juti','具体'),('dizhi','地址'))
             items,request=pool('ma',prior)
             assert items[:2]==['码','吗'] and request.startswith('ma|码|吗'),(items,request)
@@ -1286,7 +1332,8 @@ def main():
             assert not pool('ma','刚才。地址')[1]
             prior=confirmed(('zhichi','支持'),('wenyi','文艺'))
             items,request=pool('yuan',prior)
-            assert '院' in items[3:7] and request.split('|')==['yuan',*items[:2],'院'],(items,request)
+            assert '院' in items[3:7] and request.split('|')[:4]==['yuan',*items[:2],'院'],(items,request)
+            assert not {'预案','裕安'}.intersection(request.split('|'))
             assert refresh('yuan|原|远|员','员')==items,'Stale third score must not reorder the page'
             promoted=refresh(request,'院')
             assert promoted==['院']+[word for word in items if word!='院'],(items,promoted)
@@ -1341,15 +1388,20 @@ def main():
             assert '悉' not in pool('xi',prior)[0]
             prior=confirmed(('yinwei','因为'),('zhuan','专'))
             items,request=pool('ji',prior)
-            assert '辑' in items[3:] and request.split('|')==['ji',*items[:2],'辑'],(items,request)
+            assert '辑' in items[3:] and request.split('|')[:4]==['ji',*items[:2],'辑'],(items,request)
             assert refresh(request,'辑')==['辑']+[t for t in items if t!='辑']
             prior=confirmed(('jianshe','建设'),('you','有'),('guangong','关公'))
             items,request=pool('gong',prior)
-            assert '共' in items[3:] and request.split('|')==['gong',*items[:2],'共'],(items,request)
+            assert '共' in items[3:] and request.split('|')[:4]==['gong',*items[:2],'共'],(items,request)
             assert refresh(request,'共')[0]=='共'
             print('PASS confirmed compounds, homophone alternatives and changed context')
             return
         if '--priority' in sys.argv:
+            for raw,preferred,plain in [('hai','孩','还'),('he','合','和')]:
+                assert enter(raw)[0]==preferred,raw
+                api.RimeSetOption(session,b'miro_local_context',0)
+                assert enter(raw)[0]==plain,raw
+                api.RimeSetOption(session,b'miro_local_context',1)
             assert enter('shurufa')[0]=='输入法'
             assert '设置' in keypress(' ')[1] and commit()=='输入法'
             api.RimeSetProperty(session,b'miro_previous','输入法'.encode())
@@ -1398,11 +1450,14 @@ def main():
         assert not pool('shi','一')[1], 'One-character context must not trigger reranking'
         assert not pool('chongzhi','密码')[1], 'Explicit topic must win'
         assert not pool('sh','我知道')[1], 'Incomplete syllable'
-        assert pool('re','你知道')[1]=='re|热|惹', 'Third item is English'
+        items,request=pool('re','你知道')
+        assert request.split('|')[:3]==['re','热','惹'] and 're' not in request.split('|')[1:]
         items,request=pool('ta','你知道')
-        assert request=='ta|他|她|它',(items,request)
+        assert request.split('|')[:4]==['ta','他','她','它'],(items,request)
+        assert request.split('|')[1:]==items and len(items)==7,(items,request)
         assert refresh('ta|他|她','她')==items, 'Stale pair replaced a different menu'
-        assert refresh(request,'塔')==items, 'Word outside the request'
+        assert refresh(request,'错')==items, 'Word outside the request'
+        assert refresh(request,items[-1])==[items[-1],*items[:-1]]
         reordered=refresh(request,'它')
         assert reordered==[items[2],items[0],items[1],*items[3:]],reordered
         keypress('3')

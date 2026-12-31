@@ -2848,16 +2848,17 @@ diff --git a/WeaselUI/StandardLayout.cpp b/WeaselUI/StandardLayout.cpp
 diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
 --- a/WeaselUI/WeaselPanel.cpp
 +++ b/WeaselUI/WeaselPanel.cpp
-@@ -1,4 +1,8 @@
+@@ -1,4 +1,9 @@
  #include "WeaselPanel.h"
 +#include <MiroGame.h>
++#include <algorithm>
 +#include <fstream>
 +#include <cmath>
 +#include <set>
  #include "FullScreenLayout.h"
  #include "HorizontalLayout.h"
  #include "VHorizontalLayout.h"
-@@ -149,11 +153,15 @@
+@@ -149,11 +154,15 @@
  void WeaselPanel::ShowWindow(int nCmdShow) {
    if (IsLoaderLockHeld())
      return;
@@ -2874,7 +2875,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
          m_pD2D->AttachWindow(m_hWnd);
          if (!m_style.font_face.empty())
            m_pD2D->InitDirectWriteResources();
-@@ -254,6 +262,12 @@
+@@ -254,6 +263,12 @@
        client_width == size.cx && client_height == size.cy &&
        m_pD2D->IsReady()) {
      return true;
@@ -2887,7 +2888,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    }
    if (!SetWindowPos(hwnd, 0, 0, 0, size.cx, size.cy,
                      SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOREDRAW))
-@@ -332,11 +346,18 @@
+@@ -332,11 +347,18 @@
  void WeaselPanel::Refresh() {
    if (!m_hWnd || IsLoaderLockHeld())
      return;
@@ -2908,7 +2909,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
      m_pD2D->InitDirectWriteResources();
    m_ostyle = m_style;
    _UpdateHideCandidates();
-@@ -346,13 +367,32 @@
+@@ -346,13 +368,32 @@
    if (hr != S_OK) {
      DEBUG << "Device removed detected: " << HRESULTToString(hr);
      DeviceResources::Get().Reset();
@@ -2942,7 +2943,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    if (m_preview_mode) {
      if (!m_preview_positioned && !m_preview_detached)
        RepositionPreview();
-@@ -401,7 +441,7 @@
+@@ -401,7 +442,7 @@
    wc.lpfnWndProc = WeaselPanel::WindowProc;
    wc.hInstance = hInstance;
    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
@@ -2951,7 +2952,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    ATOM atom = RegisterClass(&wc);
    if (!atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
      return FALSE;
-@@ -411,9 +451,16 @@
+@@ -411,9 +452,16 @@
                           (m_preview_mode ? 0 : WS_EX_TOPMOST) |
                           WS_EX_NOREDIRECTIONBITMAP;
    m_hWnd = CreateWindowEx(
@@ -2969,7 +2970,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
      if (!m_pD2D) {
        DEBUG << "m_style.font_face: " << m_style.font_face;
        m_pD2D = std::make_shared<D2D>(m_style);
-@@ -456,8 +503,42 @@
+@@ -456,8 +504,57 @@
    }
  }
 
@@ -2980,24 +2981,37 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
 +  const auto size = m_layout->GetContentSize();
 +  const auto scale = m_pD2D->m_dpiScaleLayout;
 +  auto& cache = m_pD2D->background;
-+  const bool repeated = cache.previous == size;
-+  cache.previous = size;
-+  if (cache.image && cache.size == size && cache.rect == rect &&
-+      cache.scale == scale) {
-+    m_pD2D->dc->DrawBitmap(cache.image.Get());
-+    return;
++  if (cache.scale != scale) {
++    cache = {};
++    cache.scale = scale;
++  }
++  for (auto it = cache.frames.begin(); it != cache.frames.end(); ++it) {
++    if (it->size == size && it->rect == rect) {
++      m_pD2D->dc->DrawBitmap(it->image.Get());
++      std::rotate(cache.frames.begin(), it, it + 1);
++      return;
++    }
 +  }
 +  IsToRoundStruct roundInfo;
 +  _HighlightRect(rect, DPI_SCALE(m_style.round_corner_ex),
 +                 DPI_SCALE(m_style.border), m_style.back_color,
 +                 m_style.shadow_color, m_style.border_color, roundInfo);
 +
-+  // Avoid a copy for transient widths. Bound the single BGRA bitmap to 512 KiB.
-+  constexpr int maxPixels = 512 * 1024 / 4;
-+  if (!repeated || !m_pD2D->layered || COLORTRANSPARENT(m_style.shadow_color) ||
++  // Cache complete blank backgrounds at their exact size. Reusing a
++  // cropped or stretched shadow can change its alpha at fractional DPI.
++  const auto draw = m_pD2D->presentation ? m_pD2D->bitmap->GetPixelSize()
++                                         : D2D1::SizeU();
++  const int maxPixels = D2D::panelPixels - int(draw.width * draw.height);
++  if (!m_pD2D->layered || COLORTRANSPARENT(m_style.shadow_color) ||
 +      !DPI_SCALE(m_style.shadow_radius) || size.cx <= 0 || size.cy <= 0 ||
 +      size.cy > 192 || size.cx > maxPixels / size.cy)
 +    return;
++  const int pixels = size.cx * size.cy;
++  while (cache.frames.size() >= 12 || cache.pixels + pixels > maxPixels) {
++    const auto& last = cache.frames.back().size;
++    cache.pixels -= last.cx * last.cy;
++    cache.frames.pop_back();
++  }
 +  const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
 +                                             m_pD2D->bitmap->GetPixelFormat());
 +  ComPtr<ID2D1Bitmap1> image;
@@ -3005,7 +3019,9 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
 +  if (SUCCEEDED(m_pD2D->dc->CreateBitmap(D2D1::SizeU(size.cx, size.cy),
 +                                           nullptr, 0, props, &image)) &&
 +      SUCCEEDED(image->CopyFromRenderTarget(nullptr, m_pD2D->dc.Get(), &area))) {
-+    cache = {size, size, rect, scale, image};
++    // One-off widths should not immediately evict frequently reused sizes.
++    cache.frames.push_back({size, rect, image});
++    cache.pixels += pixels;
 +  }
 +}
 +
@@ -3014,7 +3030,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
      return;
    if (!m_pD2D->IsReady()) {
      m_pD2D->InitDirect2D();
-@@ -480,11 +561,7 @@
+@@ -480,11 +577,7 @@
          ((!m_ctx.empty() && !m_style.inline_preedit) ||
           (m_style.inline_preedit && (m_candidateCount || !m_ctx.aux.empty())));
      if (should_draw_background) {
@@ -3027,7 +3043,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
      }
      CRect& prc = m_layout->GetPreeditRect();
      CRect& arc = m_layout->GetAuxiliaryRect();
-@@ -499,6 +576,7 @@
+@@ -499,6 +592,7 @@
      if (m_candidateCount) {
        _DrawCandidates();
      }
@@ -3035,7 +3051,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
      if (m_layout->ShouldDisplayStatusIcon()) {
        ComPtr<ID2D1Bitmap1> pBitmap;
  #define LOADICON(x, icon, id) LoadIconIfNeed(m_##x, m_style.##x, icon, id)
-@@ -535,6 +613,27 @@
+@@ -535,6 +629,27 @@
      m_pD2D->InitDirect2D();
      return;
    }
@@ -3063,7 +3079,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    // Make the swap chain available to the composition engine
    HRESULT hrPresent = m_pD2D->swapChain->Present(1, 0);  // sync
    if (hrPresent == DXGI_ERROR_DEVICE_REMOVED ||
-@@ -555,7 +654,14 @@
+@@ -555,7 +670,14 @@
    PtTextFormat& pTextFormat = m_pD2D->pPreeditFormat;
 
    if (!t.empty()) {
@@ -3079,7 +3095,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
      if (range.start < range.end) {
        auto before_str = t.substr(0, range.start);
        auto hilited_str = t.substr(range.start, range.end - range.start);
-@@ -778,7 +884,19 @@
+@@ -778,7 +900,19 @@
          mark_radius = mkrc.Height() / 2;
        } else {
          int y = rc.top + (rc.Height() - height) / 2;
@@ -3100,7 +3116,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
          mark_radius = mkrc.Width() / 2;
        }
        IsToRoundStruct roundInfo;
-@@ -863,7 +981,7 @@
+@@ -863,7 +997,7 @@
    }
  }
 
@@ -3109,7 +3125,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    if (!m_layout || !m_hWnd || !m_pD2D || IsLoaderLockHeld())
      return;
    RECT rcWorkArea;
-@@ -880,10 +998,17 @@
+@@ -880,10 +1014,17 @@
        m_redraw_by_monitor_change = true;
      }
    }
@@ -3131,7 +3147,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    rcWorkArea.right -= width;
    rcWorkArea.bottom -= height;
    int x = m_inputPos.left;
-@@ -928,7 +1053,12 @@
+@@ -928,7 +1069,12 @@
    }
    if (y < rcWorkArea.top)
      y = rcWorkArea.top;
@@ -3144,7 +3160,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0,
                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
  }
-@@ -1057,7 +1187,177 @@
+@@ -1057,7 +1203,177 @@
    return MA_NOACTIVATE;
  }
 
@@ -3322,7 +3338,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    if (m_preview_mode) {
      if (m_dragging) {
        m_dragging = false;
-@@ -1120,6 +1420,34 @@
+@@ -1120,6 +1436,34 @@
                                ? m_ctx.cinfo.highlighted
                                : -1;
    CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -3357,7 +3373,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
    auto padx = DPI_SCALE(m_style.hilite_padding_x);
    auto pady = DPI_SCALE(m_style.hilite_padding_y);
    // capture
-@@ -1156,7 +1484,7 @@
+@@ -1156,7 +1500,7 @@
    }
    // page buttons, and click to select
    {
@@ -3366,7 +3382,7 @@ diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
          COLORNOTTRANSPARENT(m_style.prevpage_color) &&
          COLORNOTTRANSPARENT(m_style.nextpage_color)) {
        // click prepage
-@@ -1245,6 +1573,8 @@
+@@ -1245,6 +1589,8 @@
        return OnMouseActive(uMsg, wParam, lParam);
      case WM_MOUSEWHEEL:
        return OnScroll(uMsg, wParam, lParam);
@@ -3424,7 +3440,7 @@ diff --git a/WeaselUI/WeaselPanel.h b/WeaselUI/WeaselPanel.h
 diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
 --- a/WeaselUI/d2d.cpp
 +++ b/WeaselUI/d2d.cpp
-@@ -143,6 +143,7 @@
+@@ -143,11 +143,13 @@
  }
 
  void D2D::ReleaseWindowResources() {
@@ -3432,7 +3448,13 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
    // detach DC target first
    if (dc)
      dc->SetTarget(nullptr);
-@@ -205,12 +206,67 @@
+   bitmap.Reset();
+   surface.Reset();
++  presentation.Reset();
+   visual.Reset();
+   target.Reset();
+   swapChain.Reset();
+@@ -205,12 +207,81 @@
    textFormatCache.clear();
  }
 
@@ -3447,7 +3469,18 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
 +      FAILED(next->GetSurface(&buffer)) || FAILED(buffer.As(&surface)))
 +    return false;
 +  background = {};
-+  bitmap = next;
++  // Only copy a finished frame to GDI. Large panels and allocation
++  // failures keep drawing directly into the presentation surface.
++  ComPtr<ID2D1Bitmap1> draw;
++  if (height && height <= 192 && width <= panelPixels / 2 / height) {
++    auto target = props;
++    target.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
++    if (FAILED(dc->CreateBitmap(D2D1::SizeU(width, height), nullptr, 0,
++                                target, &draw)))
++      draw.Reset();
++  }
++  presentation = draw ? next : nullptr;
++  bitmap = draw ? draw : next;
 +  dc->SetTarget(bitmap.Get());
 +  return true;
 +}
@@ -3456,6 +3489,9 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
 +  const auto capacity = bitmap->GetPixelSize();
 +  if (size.cx <= 0 || size.cy <= 0 || UINT(size.cx) > capacity.width ||
 +      UINT(size.cy) > capacity.height)
++    return false;
++  // Copy the whole cleared target so a narrower frame leaves no old text.
++  if (presentation && FAILED(presentation->CopyFromBitmap(nullptr, bitmap.Get(), nullptr)))
 +    return false;
 +  // Keep the acquired surface alive through reentrant window messages.
 +  auto buffer = surface;
@@ -3500,7 +3536,7 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
    dc.Reset();
    m_pBrush.Reset();
    // clear device-dependent caches before reinitializing
-@@ -246,6 +302,14 @@
+@@ -246,6 +317,14 @@
    dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
    dc->SetTextAntialiasMode((D2D1_TEXT_ANTIALIAS_MODE)m_style.antialias_mode);
 
@@ -3515,7 +3551,7 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
    DXGI_SWAP_CHAIN_DESC1 description = {};
    description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
    description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-@@ -262,6 +326,11 @@
+@@ -262,6 +341,11 @@
    description.Width = rect.right - rect.left;
    description.Height = rect.bottom - rect.top;
 
@@ -3527,7 +3563,7 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
    hr = dxFactory->CreateSwapChainForComposition(
        dxgiDevice.Get(), &description, nullptr,
        swapChain.ReleaseAndGetAddressOf());
-@@ -321,13 +390,6 @@
+@@ -321,13 +405,6 @@
      DEBUG << "Commit failed: " << HRESULTToString(hr);
      return;
    }
@@ -3541,7 +3577,7 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
  }
 
  bool D2D::OnResize(UINT width, UINT height) {
-@@ -337,6 +399,14 @@
+@@ -337,6 +414,14 @@
      InitDirect2D();
      return IsReady();
    }
@@ -3556,7 +3592,7 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
    // Rebuild at the current client size, then let the caller paint on success.
    auto recover = [this](HRESULT result, const char* operation) {
      DEBUG << operation << " failed: " << HRESULTToString(result);
-@@ -528,6 +598,7 @@
+@@ -528,6 +613,7 @@
                            const int font_point,
                            const wstring& comment_font_face,
                            const int comment_font_point) {
@@ -3564,7 +3600,7 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
    bool vertical_text_layout =
        (m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT ||
         m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT_FULLSCREEN);
-@@ -745,6 +816,23 @@
+@@ -745,6 +831,23 @@
      lpSize->cy = 0;
      return;
    }
@@ -3588,7 +3624,7 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
    ComPtr<IDWriteTextLayout> pTextLayout;
    bool vertical_text_layout =
        (m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT ||
-@@ -782,12 +870,9 @@
+@@ -782,12 +885,9 @@
          DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
      HR(pTextLayout->SetFlowDirection(flow));
    } else {
@@ -3604,7 +3640,7 @@ diff --git a/WeaselUI/d2d.cpp b/WeaselUI/d2d.cpp
    }
 
    DWRITE_OVERHANG_METRICS overhangMetrics;
-@@ -802,6 +887,7 @@
+@@ -802,6 +902,7 @@
      if (overhangMetrics.bottom > 0)
        lpSize->cy += (LONG)(overhangMetrics.bottom + 1);
    }
@@ -3852,7 +3888,15 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.h b/WeaselIPCServer/WeaselServerIm
 diff --git a/WeaselUI/d2d.h b/WeaselUI/d2d.h
 --- a/WeaselUI/d2d.h
 +++ b/WeaselUI/d2d.h
-@@ -105,9 +105,20 @@
+@@ -18,6 +18,7 @@
+ #include <mutex>
+ #include <string>
+ #include <utility>
++#include <vector>
+ #include <WeaselUtility.h>
+
+ namespace weasel {
+@@ -105,9 +106,24 @@
    // init.
    void AttachWindow(HWND hwnd);
    bool IsReady() const {
@@ -3861,13 +3905,17 @@ diff --git a/WeaselUI/d2d.h b/WeaselUI/d2d.h
 +    return dc && bitmap && surface && m_pBrush &&
 +           (layered || (swapChain && visual && target && dcompDevice));
    }
++  static constexpr int panelPixels = 2 * 1024 * 1024 / 4;
 +  // Cache the empty panel only. The client draws all text afterwards.
 +  struct Background {
-+    CSize previous{0, 0};
-+    CSize size{0, 0};
-+    CRect rect{0, 0, 0, 0};
++    struct Frame {
++      CSize size;
++      CRect rect;
++      ComPtr<ID2D1Bitmap1> image;
++    };
++    std::vector<Frame> frames;
++    int pixels = 0;
 +    float scale = 0;
-+    ComPtr<ID2D1Bitmap1> image;
 +  } background;
 +  bool layered = false;
 +  bool UseComposition();
@@ -3875,7 +3923,15 @@ diff --git a/WeaselUI/d2d.h b/WeaselUI/d2d.h
    ~D2D();
    void InitDirect2D();
    void InitDirectWriteResources();
-@@ -168,6 +179,9 @@
+@@ -158,6 +174,7 @@
+   ComPtr<ID2D1Device1> d2Device;
+   ComPtr<ID2D1DeviceContext> dc;
+   ComPtr<IDXGISurface2> surface;
++  ComPtr<ID2D1Bitmap1> presentation;
+   ComPtr<ID2D1Bitmap1> bitmap;
+   ComPtr<IDCompositionDevice> dcompDevice;
+   ComPtr<IDCompositionTarget> target;
+@@ -168,6 +185,9 @@
    PtTextFormat pCommentFormat;
    ComPtr<IDWriteFactory2> m_pWriteFactory;
    ComPtr<ID2D1SolidColorBrush> m_pBrush;
@@ -3885,7 +3941,7 @@ diff --git a/WeaselUI/d2d.h b/WeaselUI/d2d.h
    HICON cachedIcon = nullptr;
    ComPtr<ID2D1Bitmap1> cachedIconBitmap;
    struct CachedTextFormat {
-@@ -193,6 +207,7 @@
+@@ -193,6 +213,7 @@
    float m_dpiScaleLayout;
 
   private:

@@ -23,16 +23,26 @@ try{
     $variants=@(0)
     if($IncludeScaled){$variants+=120,144,192}
     if($Isolated -or $IncludeScaled){$variants+='fallback'}
+    if($Isolated){$variants+='direct','copy-failure'}
     foreach($dpi in $variants){
         $command=$build
         $label='native'
-        if($dpi -eq 'fallback'){
-            # Reject just the marked resize in a test object, keeping the shipping library intact.
-            $label='fallback'
-            $from='const BOOL ok = UpdateLayeredWindow('
+        if($dpi -in 'fallback','direct','copy-failure'){
+            # Inject faults only in the test object, keeping the shipping library intact.
+            $label=$dpi
             $code=Get-Content -LiteralPath "$src/WeaselUI/d2d.cpp" -Raw -Encoding utf8
-            if(!$code.Contains($from)){throw 'Missing layered presentation'}
-            $replacement='const BOOL ok = !GetPropW(m_hWnd, L"MiroTestRejectFrame") && UpdateLayeredWindow('
+            if($label -eq 'direct'){
+                $from='presentation = draw ? next : nullptr;'
+                $replacement='draw.Reset(); '+$from
+            }elseif($label -eq 'copy-failure'){
+                $code=$code.Replace('const UINT dpi = GetDpiForWindowCompat(m_hWnd);','const UINT dpi = 96;')
+                $from='if (presentation && FAILED(presentation->CopyFromBitmap('
+                $replacement='if (presentation && GetPropW(m_hWnd, L"MiroTestRejectFrame")) return false; '+$from
+            }else{
+                $from='const BOOL ok = UpdateLayeredWindow('
+                $replacement='const BOOL ok = !GetPropW(m_hWnd, L"MiroTestRejectFrame") && UpdateLayeredWindow('
+            }
+            if(!$code.Contains($from)){throw "Missing fault injection point: $label"}
             Set-Content -LiteralPath 'test-fallback.cpp' -Value $code.Replace($from,$replacement) -Encoding utf8
             $command=$build.Replace('/link /LTCG','test-fallback.cpp /link /LTCG')
             $dpi=0
@@ -49,7 +59,7 @@ try{
         if($LASTEXITCODE){throw "Candidate-window build failed: $label"}
         $arguments=@($label,"$dpi")
         if($Isolated){$arguments+='isolated'}
-        if($label -eq 'fallback'){$arguments+='fallback'}
+        if($label -in 'fallback','copy-failure'){$arguments+='fallback'}
         $p=Start-Process -FilePath "$dest/panel.exe" -ArgumentList $arguments -WorkingDirectory $dest -WindowStyle Hidden -RedirectStandardOutput "$dest/$label.log" -PassThru
         if(!$p.WaitForExit(15000)){$p.Kill();throw "Candidate window timed out: $label"}
         Write-Output $label

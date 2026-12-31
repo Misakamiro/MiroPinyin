@@ -115,6 +115,36 @@ local topics={
   shijian={['时间']='花费 需要 多少 预约',['事件']='突发 发生 响应 触发',['实践']='理论 社会 付诸'}
 }
 
+local topicStarts={}
+for code,terms in pairs(topics) do
+  for word,cues in pairs(terms) do
+    for cue in cues:gmatch('%S+') do
+      index(topicStarts,cue:sub(-3),'|'..cue..':'..code..':'..word)
+    end
+  end
+end
+
+-- An existing phrase cue can also support just its first syllable.
+-- Require a confirmed suffix and do not decide between conflicting heads.
+local function topicHead(env,raw,prior,confirmed)
+  local options=topicStarts[prior:sub(-3)]
+  if not options or #prior<6 then return end
+  local left=confirmed:match(':([^|]+)|$')
+  if not left or prior:sub(-#left)~=left then return end
+  local head
+  for cue,code,word in options:gmatch('|([^:]+):([a-z]+):([^|]+)') do
+    if code:sub(1,#raw)==raw and prior:sub(-#cue)==cue and lattice.contains(env,code,word) then
+      local _,parts=lattice.learnedReading(code,word,true)
+      local char=word:sub(1,3)
+      if parts and parts:match('^([a-z]+)%.')==raw and lattice.contains(env,raw,char) then
+        if head and head~=char then return end
+        head=char
+      end
+    end
+  end
+  return head
+end
+
 local function preference(raw,prior,env,seen)
   local best,last,span=nil,0,0
   for word,tokens in pairs(topics[raw] or {}) do
@@ -621,7 +651,15 @@ local function recall(top,env,raw,prior,confirmed,nextItem,hints)
     if not top[i] and nextItem then top[i]=nextItem() end
     local item=top[i]
     if not item or seen[item.text] then return end
-    if item.text==char then return char,nominate,strong,i end
+    if item.text==char then
+      -- With only one confirmed syllable, require a frequent continuation
+      -- already on this page and no support for the current lead.
+      if #prior==3 and left==prior and not supported[top[1].text] then
+        local connector=("的是了有过也和与或都而"):find(top[1].text,1,true)
+        strong=supported[char]>=(connector and 120000 or 90000) and not lattice.rareReading(env,raw,char)
+      end
+      return char,nominate,strong,i
+    end
     seen[item.text]=true
   end
   local canMove=strong or nominate and hint==char and (supported[char] or 0)>=3000
@@ -686,16 +724,33 @@ end
 
 -- Both exact and repaired spellings use the existing request, deadline
 -- and refresh. A late score for another menu must not change this one.
-local function comparePool(env,raw,top,second,third)
+local function comparePool(env,raw,top,second,third,page)
   local ctx=env.engine.context
-  local request=raw.."|"..top[1].text.."|"..top[second].text
+  local slots={second,third}
+  local request=raw.."|"..top[1].text
+  if second then request=request.."|"..top[second].text end
   if third then request=request.."|"..top[third].text end
+  if page then
+    -- Preserve the existing shortlist, then include only exact single
+    -- syllables from this page. Never request a future completion.
+    for i=2,math.min(page,#top) do
+      local item=top[i]
+      if i~=second and i~=third and comparable(raw,item,3) and
+         not request:find("|"..item.text,1,true) and lattice.contains(env,raw,item.text) then
+        slots[#slots+1]=i
+        request=request.."|"..item.text
+      end
+    end
+  end
+  if not slots[1] then return end
   ctx:set_property("miro_pool",request)
   local result=ctx:get_property("miro_best")
-  if result=="" then return end
+  if result:sub(1,#request+1)~=request.."|" then return end
+  local word=result:sub(#request+2)
   local index
-  if result==request.."|"..top[second].text then index=second
-  elseif third and result==request.."|"..top[third].text then index=third end
+  for _,i in ipairs(slots) do
+    if top[i].text==word then index=i break end
+  end
   if not index then return end
   if #top[index].text==3 and lattice.rareReading(env,raw,top[index].text) then
     local _,supported=lattice.recall(env,raw,ctx:get_property('miro_previous'),ctx:get_property('miro_preceding'))
@@ -935,44 +990,74 @@ end
 -- last-slot hint must never affect model inputs or hide a personal word.
 local function pageOutput(env,raw,ctx,prior)
   if #raw<2 or #raw>6 then return yield end
-  local chosen,repeated,linked=memory.single(env,raw)
-  local head,headWeight
+  local single,linked,chosenStart=memory.single(env,raw)
+  local chosen,repeated=single and single.chosen,single and single.repeated
+  local head,headWeight,rival,cue
   if #prior>=3 and not ctx:get_option('ascii_mode') and not ctx:get_option('traditionalization') then
     local confirmed=ctx:get_property('miro_preceding')
-    if #prior>=6 then head=lattice.publicHead(env,raw,prior,confirmed) end
-    if not head then head,headWeight=lattice.suffixHead(env,raw,prior,confirmed) end
+    if #prior>=6 then
+      head=lattice.publicHead(env,raw,prior,confirmed)
+      cue=topicHead(env,raw,prior,confirmed)
+    end
+    if not head then head,headWeight,rival=lattice.suffixHead(env,raw,prior,confirmed) end
   end
-  if not (chosen or repeated or linked or head) or ctx:get_property('miro_edit')~='' then return yield end
+  if not (chosen or repeated or linked or head or cue) or ctx:get_property('miro_edit')~='' then return yield end
   local page=math.min(9,env.engine.schema.page_size or 7)
   if page<4 then return yield end
-  local n,added=0
+  local n,added,predicted=0
+  local shown=repeated and {}
+  local opening=prior=='' and single and not single.opening and chosen
   return function(item)
-    if item.text==added then return end
-    if item.text==chosen then chosen=nil end
-    if item.text==repeated then repeated=nil end
-    if item.text==head then head=nil end
-    if item.text==linked then linked=nil end
+    local text=item.text
+    if text==added then return end
+    if n>=page then yield(item) return end
+    if text==chosen then chosen,chosenStart=nil,nil end
+    if text==head then head=nil end
+    if text==cue then cue=nil end
+    if text==rival and n<page-1 then rival=nil end
+    if text==linked then linked=nil end
+    if #text>=6 and item.type=='miro_prefix' then predicted=text:sub(1,3) end
     n=n+1
-    local personal=chosen or repeated or linked
-    if n==page and (personal or head) and item._end==#raw then
+    if shown then shown[text]=true end
+    if n<page or item._end~=#raw then yield(item) return end
+    if not head and cue then head,headWeight,rival=cue,nil,nil end
+    if shown and not (chosen or linked) then
+      -- Tighten the frequency check only for repeats older than a
+      -- competing streak. The list is in most-recent-first order.
+      local factor=4
+      for _,char in ipairs(repeated) do
+        if char==single.consecutive then factor=2 end
+        if not shown[char] and (head==char or not head and
+           (char==single.consecutive or lattice.comparableFrequency(env,raw,char,text,factor))) then
+          chosen=char
+          break
+        end
+      end
+    end
+    local pair=head and not rival and headWeight and headWeight>=reviewWeight
+    local personal=chosen and chosenStart and chosen or not pair and (chosen or linked)
+    if personal or head and not rival then
       if not personal and headWeight and headWeight<reviewWeight and
-         not lattice.comparableFrequency(env,raw,head,item.text) then
+         not lattice.comparableFrequency(env,raw,head,text) then
         yield(item)
         return
       end
-      -- A public homophone with ordinary Rime frequency can move down
-      -- one place for a confirmed word start. Never move a pin or shortcut.
+      -- Ordinary Rime frequency can move down one place for a verified
+      -- word start or a strong public pair. Never move a pin or shortcut.
       local source=item:get_genuine().type
-      if source~='phrase' and not (source=='user_phrase' and linked and personal==linked and
-         #item.text==3 and lattice.learnedReading(raw,item.text,true)==raw) then
+      local strong=personal and (personal==linked or chosenStart or personal==predicted)
+                   or not personal and pair and headWeight>=60000
+      if source~='phrase' and not (source=='user_phrase' and strong and
+         #text==3 and lattice.learnedReading(raw,text,true)==raw and
+         memory.preference(env,raw)~=text) then
         yield(item)
         return
       end
-      local links=env.pairs[item.text]
+      local links=env.pairs[text]
       local _,supported=lattice.recall(env,raw,prior,ctx:get_property('miro_preceding'))
-      local weight=supported and supported[item.text]
-      if (not weight or personal and weight<3000) and
-         not (links and links:find('|'..prior:sub(-3)..item.text..'=',1,true)) then
+      local weight=supported and supported[text]
+      if (not weight or personal and weight<3000 or (personal or head)==cue and weight<reviewWeight) and
+         not (links and links:find('|'..prior:sub(-3)..text..'=',1,true)) then
         added=personal or head
         local kind=personal and 'miro_session' or 'miro_recall'
         local extra=Candidate(kind,0,#raw,added,'')
@@ -981,7 +1066,7 @@ local function pageOutput(env,raw,ctx,prior)
       end
     end
     yield(item)
-  end,headWeight and headWeight>=reviewWeight and head
+  end,not rival and headWeight and headWeight>=reviewWeight and head,opening
 end
 
 function M.func(input,env)
@@ -1014,12 +1099,15 @@ function M.func(input,env)
   end
   local prior=offset==0 and ctx:get_option('miro_local_context') and ctx:get_property('miro_previous') or ''
   local retry=offset==0 and raw~='' and ctx:get_property('miro_retry')==raw
-  local emit,nominee=yield
-  if offset==0 and not retry and not env.acronyms[raw] then emit,nominee=pageOutput(env,raw,ctx,prior) end
+  local emit,nominee,contextChoice=yield
+  if offset==0 and not retry and not env.acronyms[raw] then emit,nominee,contextChoice=pageOutput(env,raw,ctx,prior) end
   local hints=prior~='' and ctx:get_property('miro_prefix') or ''
   if #raw<2 and hints:sub(1,2)=='0|' then hints='' end
   local oneLetter=#raw==1 and prior~='' and raw:match('[aeo]') and memory.preference(env,raw,ctx:get_property('miro_left'))
-  if (not retry and not oneLetter and hints=='' and #raw<4 and not env.acronyms[raw] and not env.openers[raw] and (#raw<2 or prior=='')) or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
+  local plain=#raw<4 and not retry and not contextChoice and not oneLetter and hints==''
+      and not env.acronyms[raw] and not env.openers[raw]
+      and (#raw<2 or prior=='' and not memory.preference(env,raw))
+  if plain or not raw:match('^[a-z]+$') or ctx:get_option('traditionalization') or ctx:get_option('ascii_mode') then
     for cand in distinct(input) do emit(cand) end
     return
   end
@@ -1058,8 +1146,20 @@ function M.func(input,env)
     if offset==0 then
       protected,alternative=rank(top,raw,env,head,tail,prior,recent,explicit,repaired)
     end
-    -- Compare two complete homophones, or up to three for a single Han
-    -- character. A bad third item must not invalidate a usable pair.
+    -- Rime can promote a one-off selection from another phrase globally.
+    -- At a fresh start only restore a much more frequent public reading.
+    if contextChoice and not protected and top[1]==initial and initial.text==contextChoice and
+       initial._end==#raw and initial:get_genuine().type=='user_phrase' and top[2] and
+       top[2]._end==#raw and top[2]:get_genuine().type=='phrase' and
+       lattice.commonOpening(env,raw,top[2].text,contextChoice) and not memory.preference(env,raw) then
+      local word=top[2]
+      top[2]=initial
+      top[1]=Candidate('miro_context',0,#raw,word.text,word.comment)
+      top[1].preedit=word.preedit
+      protected=true
+    end
+    -- Keep the first pair and the word-backed alternative in their
+    -- original scoring positions even if a prediction is inserted.
     if not protected and #top>=2 and #prior>=6 and #raw<=16 and
        ctx:get_option("miro_neural") and ctx:get_property("miro_edit")=="" then
       local a,b,c=top[1],top[2],top[3]
@@ -1168,7 +1268,14 @@ function M.func(input,env)
         end
         if not alternative and (width>3 or i>=4) then break end
       end
-      if second then comparePool(env,raw,top,second,third) end
+      if width==3 and #top>=limit then
+        while #top<page do
+          local item=nextItem()
+          if not item then break end
+          top[#top+1]=item
+        end
+      end
+      if second or width==3 then comparePool(env,raw,top,second,third,width==3 and page) end
     end
     if env.short and not retry and offset==0 and not env.acronyms[raw] and ctx:get_property('miro_edit')=='' then
       offerRepairs(top,env,raw,state,initial,protected,explicit and recent,#top>=limit and nextItem,prior)
