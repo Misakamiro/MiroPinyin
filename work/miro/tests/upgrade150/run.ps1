@@ -130,13 +130,18 @@ function Read-MiroManagerNotice {
     # A debugger disconnect does not establish that the manager exited. Check
     # for a one-button notice belonging to the tested process only.
     $client.Refresh()
-    if($client.HasExited -or !$client.MainWindowHandle){return $false}
-    $win=[System.Windows.Automation.AutomationElement]::FromHandle($client.MainWindowHandle)
+    if($client.HasExited){return $false}
+    $hwnd=$client.MainWindowHandle
+    if($hwnd -eq [IntPtr]::Zero){return $false}
+    try{$win=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)}
+    catch [System.Windows.Automation.ElementNotAvailableException]{return $false}
+    Write-Host "Manager window: $($win.Current.Name) class=$($win.Current.ClassName) pid=$($win.Current.ProcessId)"
     if(!$win -or $win.Current.ProcessId -ne $client.Id -or $win.Current.Name -ne 'Miro 拼音' -or $win.Current.ClassName -ne '#32770'){return $false}
     $all=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
     $text=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text}|ForEach-Object {$_.Current.Name}) -join ' '
     Write-Host "Old manager notice: $text"
     $buttons=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.AutomationId -eq '1'})
+    Write-Host "IDOK controls: $($buttons.Count)"
     if($buttons.Count -ne 1 -or $buttons[0].Current.Name -notin @('OK','确定') -or !$text){return $false}
     $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Write-Host 'Acknowledged the original manager notice on the disposable runner'
