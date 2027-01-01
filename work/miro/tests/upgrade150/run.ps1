@@ -83,25 +83,40 @@ $port=$listener.LocalEndpoint.Port
 $listener.Stop()
 $webSettings=@{WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"; WEBVIEW2_USER_DATA_FOLDER="$lab\WebView"}
 $client=Start-Process -FilePath $exe -WorkingDirectory $official -PassThru -WindowStyle Hidden -Environment $webSettings
+Write-Output "Original manager PID $($client.Id)"
 node "$fixtures/upgrade.cjs" $port
 if($LASTEXITCODE){throw 'Published client UI failed'}
-if(!$client.WaitForExit(30000) -or $client.ExitCode -ne 0){throw 'Old manager did not close cleanly'}
 
 function Show-DrillFailure {
     # Report only dialogs of this test, never enumerate unrelated windows.
-    $apps=Get-Process MiroPinyin,MiroServer,helper,MiroDeployer -ErrorAction SilentlyContinue
-    $apps|Select-Object ProcessName,Id,MainWindowTitle|Format-Table
+    $apps=Get-Process MiroPinyin,MiroServer,helper,MiroDeployer,MiroUI -ErrorAction SilentlyContinue
+    Write-Output "Manager exited=$($client.HasExited) code=$($client.ExitCode) primary=$((Get-Item $running).VersionInfo.FileVersion) background=$((Get-Item $legacyCopy).VersionInfo.FileVersion)"
+    $apps|Select-Object ProcessName,Id,StartTime,MainWindowTitle,Responding|Format-Table
+    foreach($dir in (Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'Miro-Update-*')){
+        Get-ChildItem -LiteralPath $dir.FullName -File|Select-Object Name,Length|Format-Table
+    }
     Write-Output "Activation record present: $(Test-Path "$home16/activation.json"); registered: $(Test-Path $key)"
     try{
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         foreach($app in $apps){
-            if(!$app.MainWindowHandle -or ($app.Path -ne $running -and $app.ProcessName -ne 'helper')){continue}
-            $window=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+            if($app.Path -ne $running -and $app.ProcessName -ne 'helper'){continue}
+            $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$app.Id)
+            $windows=[System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$byId)
             $filter=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Text)
-            $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$filter)|Select-Object -First 5|ForEach-Object {$_.Current.Name}
+            foreach($window in $windows){
+                Write-Output "Manager window: $($window.Current.Name)"
+                $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$filter)|Select-Object -First 5|ForEach-Object {$_.Current.Name}
+            }
         }
-    }catch{Write-Output 'Diagnostics unavailable'}
+    }catch{Write-Output "Diagnostics unavailable: $($_.Exception.Message)"}
 }
+if(!$client.WaitForExit(3000)){Show-DrillFailure}
+if(!$client.WaitForExit(12000)){Show-DrillFailure}
+if(!$client.WaitForExit(20000) -or $client.ExitCode -ne 0){
+    Show-DrillFailure
+    throw 'Original 1.5.0 process did not exit successfully'
+}
+Write-Output "PASS old manager exited with code $($client.ExitCode)"
 $limit=(Get-Date).AddMinutes(4)
 do{
     Start-Sleep -Seconds 2
