@@ -2,9 +2,11 @@
 
 Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一个字、一个词或一小段就按空格确认。接着打下一段时，智能模式会结合刚才选中的文字调整候选顺序。
 
-**[下载 v1.6.0 正式版 · MiroPinyin.exe](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.0/MiroPinyin.exe)** · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.0) · [安装与恢复](docs/independent-preview.md#用户升级路径) · [文件校验](#下载校验) · [版本记录](CHANGELOG.md)
+**[下载 v1.6.1 正式版 · MiroPinyin.exe](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.1/MiroPinyin.exe)** · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.1) · [安装与恢复](docs/independent-preview.md#用户升级路径) · [文件校验](#下载校验) · [版本记录](CHANGELOG.md)
 
-v1.6.0 是首个独立正式版。安装包自带输入引擎、单行候选框和 32 位、64 位输入组件。Windows 输入法列表里显示「Miro 拼音」，无需另装小狼毫。今后引擎和候选框随 Miro 一起更新。
+**v1.6.1 修复了设置窗口退出时临时文件被占用、更新可能卡住的问题。** 首次换到修复版，建议直接下载上方安装包。
+
+安装包自带输入引擎、单行候选框和 32 位、64 位输入组件。Windows 输入法列表里显示「Miro 拼音」，无需另装小狼毫。今后引擎和候选框随 Miro 一起更新。
 
 ## 安装与升级
 
@@ -12,9 +14,10 @@ v1.6.0 是首个独立正式版。安装包自带输入引擎、单行候选框�
 | --- | --- |
 | 首次安装 | 打开 `MiroPinyin.exe`，在「概览」点击「安装 Miro 拼音」，按提示授予管理员权限。设置中心需要 WebView2。 |
 | v1.5.0 正式版 | 建议直接下载上方正式版。先保存设置和个人短语，确认或取消尚未上屏的拼音，关闭旧设置中心。保留原小狼毫和用户目录，打开新版，在「概览」点击「安装 Miro 拼音」。 |
-| 1.6.0 测试版 | 关闭测试版设置中心，打开上方正式版，在「概览」点击「更新 Miro 拼音」。已绑定发布公钥的测试版也可以在「更新」中检查同号正式更新。 |
+| v1.6.0 正式版或测试版 | 保存设置和个人短语，确认或取消正在输入的拼音。关闭旧设置中心，打开下载的 v1.6.1，在「概览」点击「更新 Miro 拼音」。 |
+| 1.6.1 测试版 | 已绑定发布公钥的测试版可在「更新 → 软件更新」中点击「检查更新」，确认安装同号正式版。也可以直接下载安装。 |
 
-**通过更新页升级时**，如果确认安装后提示无法访问临时目录 `%TEMP%\MiroUI-*\MiroUI.exe`，请及时点「确定」，等待设置中心重新打开，再核对版本。若更新结束后仍显示旧版本或「测试版」，关闭旧设置中心，按上表直接打开正式版。若提示签名或文件校验失败，请停止安装，重新下载并[核对文件](#下载校验)。
+**从旧版更新页升级时**，仍由旧管理器负责退出。若提示无法访问临时文件 `%TEMP%\MiroUI-*\MiroUI.exe`，请及时点「确定」。设置中心重新打开后，在「更新」中核对版本为 1.6.1，且没有「测试版」字样。若仍是旧版，等更新流程结束后按上表直接安装。遇到签名或文件校验失败，请停止安装，重新下载并[核对文件](#下载校验)。
 
 安装完成后按 **Win + 空格** 选择「Miro 拼音」。默认使用雾凇拼音，在记事本输入 `nihao`，按空格确认「你好」。设置中心可以关闭。
 
@@ -57,13 +60,13 @@ v1.6.0 是首个独立正式版。安装包自带输入引擎、单行候选框�
 
 ## 下载校验
 
-[正式版 EXE](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.0/MiroPinyin.exe) 共 124,600,261 字节。在下载目录打开 PowerShell，执行以下命令，将结果与 [SHA256SUMS.txt](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.0/SHA256SUMS.txt) 核对。
+[正式版 EXE](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.1/MiroPinyin.exe) 共 124,601,797 字节。在下载目录打开 PowerShell，执行以下命令，将结果与 [SHA256SUMS.txt](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.1/SHA256SUMS.txt) 核对。
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\MiroPinyin.exe
 ```
 
-v1.6.0 正式版的 SHA-256 为 `335f879eebd8d96c3365934d3e164ecc35c4059ddd79d1761f469a1f85de91c4`。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。
+v1.6.1 正式版的 SHA-256 为 `a6ccc509596f51745869bbbe062bdcf15ea370cdb8cd534ab34156bb0fdf8efa`。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。
 
 ## 开发与验证
 
