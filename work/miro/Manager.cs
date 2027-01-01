@@ -83,7 +83,7 @@ public sealed partial class Manager {
     static ZipArchive Resource(string name="pack.zip")=>new(Assembly.GetExecutingAssembly().GetManifestResourceStream(name)!,ZipArchiveMode.Read);
     static string Text(ZipArchive z,string key){using var f=new StreamReader(z.GetEntry(key)!.Open());return f.ReadToEnd();}
     static string Hash(string path){using var f=File.OpenRead(path);return Convert.ToHexString(SHA256.HashData(f));}
-    static bool BusyFile(Exception ex)=>
+    internal static bool BusyFile(Exception ex)=>
         (ex is IOException or UnauthorizedAccessException)&&(ex.HResult&0xffff) is 5 or 32 or 33;
     static void ReplaceStaged(string tmp,string dest){
         // A reader may briefly hold the existing file without delete sharing.

@@ -15,7 +15,7 @@
     <NuGetAudit>false</NuGetAudit>
     <ApplicationIcon>miro.ico</ApplicationIcon>
     <AssemblyName>MiroPinyin</AssemblyName>
-    <Version>1.6.0</Version>
+    <Version>1.6.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms"/>

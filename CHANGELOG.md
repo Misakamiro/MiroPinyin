@@ -1,5 +1,10 @@
 # 版本记录
 
+## 1.6.1 正式版
+
+- 修复确认软件更新后，临时 `MiroUI.exe` 尚未释放导致访问被拒绝、管理器无法及时退出的问题。先请求设置窗口正常关闭，超时后也等待子进程退出。仅对本次临时程序做有限重试，持续占用时允许更新继续。
+- 首次从旧版本升级时仍可能遇到旧管理器的提示，建议直接下载。[升级说明](docs/releases/v1.6.1.md) · [GitHub Release](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.1)
+
 ## 1.6.0 正式版
 
 首次以独立 Windows 输入法发布。[下载与升级说明](docs/releases/v1.6.0.md) · [GitHub Release](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.0)
