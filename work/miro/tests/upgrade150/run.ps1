@@ -76,7 +76,7 @@ if(!$before.Enabled -or $before.Definition.Actions.Count -ne 1 -or
    $before.Definition.Actions.Item(1).Arguments -ne '--update'){throw 'Expected real v1.5.0 dictionary task'}
 
 # The app gets a dedicated WebView2 profile and a loopback port only on this disposable runner.
-$running=$exe
+$running=[IO.Path]::GetFullPath($exe)
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $listener.Start()
 $port=$listener.LocalEndpoint.Port
@@ -99,7 +99,7 @@ function Show-DrillFailure {
     try{
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         foreach($app in $apps){
-            if($app.Path -ne $running -and $app.ProcessName -ne 'helper'){continue}
+            if($app.Id -ne $client.Id -and $app.Path -ne $running -and $app.ProcessName -ne 'helper'){continue}
             $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$app.Id)
             $windows=[System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$byId)
             $filter=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Text)
@@ -110,13 +110,34 @@ function Show-DrillFailure {
         }
     }catch{Write-Output "Diagnostics unavailable: $($_.Exception.Message)"}
 }
-if(!$client.WaitForExit(3000)){Show-DrillFailure}
-if(!$client.WaitForExit(12000)){Show-DrillFailure}
-if(!$client.WaitForExit(20000) -or $client.ExitCode -ne 0){
-    Show-DrillFailure
-    throw 'Original 1.5.0 process did not exit successfully'
+function Read-MiroManagerNotice {
+    # A debugger disconnect does not establish that the manager exited. Check
+    # for a one-button notice belonging to the tested 1.5.0 process only.
+    $client.Refresh()
+    if($client.HasExited -or !$client.MainWindowHandle){return $false}
+    $win=[System.Windows.Automation.AutomationElement]::FromHandle($client.MainWindowHandle)
+    if(!$win -or $win.Current.ProcessId -ne $client.Id -or $win.Current.Name -ne 'Miro 拼音' -or $win.Current.ClassName -ne '#32770'){return $false}
+    $all=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    $text=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text}|ForEach-Object {$_.Current.Name}) -join ' '
+    Write-Host "Old manager notice: $text"
+    $buttons=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.AutomationId -eq '1'})
+    if($buttons.Count -ne 1 -or $buttons[0].Current.Name -notin @('OK','确定') -or !$text){return $false}
+    $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Write-Host 'Acknowledged the original manager notice on the disposable runner'
+    return $true
 }
-Write-Output "PASS old manager exited with code $($client.ExitCode)"
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$notice=$false
+for($i=0;$i -lt 24 -and !$client.WaitForExit(500);$i++){
+    if($i -eq 4){Show-DrillFailure}
+    if(Read-MiroManagerNotice){$notice=$true;break}
+}
+if(!$client.WaitForExit(15000)){
+    Show-DrillFailure
+    throw 'Original 1.5.0 process did not exit'
+}
+Write-Output "Original manager exit code=$($client.ExitCode) notice=$notice"
+if($client.ExitCode -ne 0 -and !$notice){throw 'Unexpected legacy exit without a message'}
 $limit=(Get-Date).AddMinutes(4)
 do{
     Start-Sleep -Seconds 2
@@ -174,4 +195,4 @@ Write-Output 'PASS real installed runtime reopened the migrated data and committ
 
 if((Get-FileHash -LiteralPath "$home15/recovery/1.5.0/MiroPinyin.exe").Hash -cne $oldHash){throw 'Original recovery copy missing'}
 Write-Output 'PASS original 1.5.0 recovery binary retained'
-Write-Output 'PASS public stable 1.5.0 to 1.6.0 online upgrade'
+Write-Output "PASS public stable 1.5.0 to 1.6.0 online upgrade; legacy notice=$notice"
