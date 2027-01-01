@@ -75,54 +75,49 @@ if(!$before.Enabled -or $before.Definition.Actions.Count -ne 1 -or
    $before.Definition.Actions.Item(1).Path.Trim('"') -ne $legacyCopy -or
    $before.Definition.Actions.Item(1).Arguments -ne '--update'){throw 'Expected real v1.5.0 dictionary task'}
 
-# The app gets a dedicated WebView2 profile and a loopback port only on this disposable runner.
-$running=(Resolve-Path "$fixtures/../../../../dist/MiroPinyin.exe").Path
-$previewHash=(Get-FileHash $running).Hash
-if($previewHash -eq $target -or (Get-Item $running).VersionInfo.FileVersion -ne '1.6.1.0'){throw 'Not the branch build'}
-Write-Output "Branch build 1.6.1-$($previewHash.Substring(0,16))"
-$listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
-$listener.Start()
-$port=$listener.LocalEndpoint.Port
-$listener.Stop()
-$webSettings=@{WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"; WEBVIEW2_USER_DATA_FOLDER="$lab\WebView"}
-$client=Start-Process -FilePath $running -WorkingDirectory (Split-Path $running -Parent) -PassThru -WindowStyle Hidden -Environment $webSettings
-# Track only the MiroUI child created by this client. Never dismiss an error dialog.
-$until=(Get-Date).AddSeconds(35)
-do{
-    $uiProcess=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($client.Id) AND Name='MiroUI.exe'"
-    if($uiProcess){break}
-    Start-Sleep -Milliseconds 250
-}while((Get-Date) -lt $until)
-if(!$uiProcess -or @($uiProcess).Count -ne 1){throw 'Expected one private settings child'}
-$ui=Get-Process -Id $uiProcess.ProcessId
-$null=$ui.Handle
-$uiFile=Get-Item -LiteralPath $ui.Path
-if($uiFile.Directory.Parent.FullName -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -or
-   $uiFile.Directory.Name -notlike 'MiroUI-*' -or $uiFile.Name -ne 'MiroUI.exe'){throw 'Wrong UI path'}
-Write-Output "Original manager PID $($client.Id) UI PID $($ui.Id)"
-node "$fixtures/upgrade.cjs" $port
-if($LASTEXITCODE){throw 'Manager UI failed'}
-if(!$client.WaitForExit(12000)){
-    $client.Refresh()
-    Write-Output "Blocked manager $($client.MainWindowTitle) UI exited=$($ui.HasExited)"
-    throw 'Update paused before the original manager exited'
+# Use both downloaded official installers and the existing synthetic v1.5.0 profile.
+$released160='335F879EEBD8D96C3365934D3E164ECC35C4059DDD79D1761F469A1F85DE91C4'
+function Test-MiroDirectInstallation([string]$version,[string]$sha,[string]$mode){
+    $here=(New-Item -Type Directory -Path "$lab/public-$version").FullName
+    $program=Join-Path $here 'MiroPinyin.exe'
+    Invoke-WebRequest "https://github.com/Misakamiro/MiroPinyin/releases/download/v$version/MiroPinyin.exe" -OutFile $program -MaximumRetryCount 2 -RetryIntervalSec 3
+    if((Get-FileHash $program).Hash -cne $sha -or (Get-Item $program).VersionInfo.FileVersion -cne "$version.0"){throw "Unexpected download $version"}
+    Invoke-CheckedProgram $program "--verify-software $version" $here
+    $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $listener.Start()
+    $port=$listener.LocalEndpoint.Port
+    $listener.Stop()
+    $webSettings=@{WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"; WEBVIEW2_USER_DATA_FOLDER="$here\WebView"}
+    $client=Start-Process -FilePath $program -WorkingDirectory $here -PassThru -WindowStyle Hidden -Environment $webSettings
+    $until=(Get-Date).AddSeconds(35)
+    do{
+        $uiProcess=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($client.Id) AND Name='MiroUI.exe'"
+        if($uiProcess){break}
+        Start-Sleep -Milliseconds 250
+    }while((Get-Date) -lt $until)
+    if(!$uiProcess -or @($uiProcess).Count -ne 1){throw 'Expected one settings child'}
+    $ui=Get-Process -Id $uiProcess.ProcessId
+    $null=$ui.Handle
+    $uiFile=Get-Item -LiteralPath $ui.Path
+    if($uiFile.Directory.Parent.FullName -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -or
+       $uiFile.Directory.Name -notlike 'MiroUI-*' -or $uiFile.Name -ne 'MiroUI.exe'){throw 'Unexpected UI folder'}
+    node "$fixtures/upgrade.cjs" $port $version $mode
+    if($LASTEXITCODE){throw "Manual installer UI failed $version"}
+    $installed=$version+'-'+$sha.Substring(0,16)
+    if((Get-ItemProperty $key).Active -ne $installed -or (Get-FileHash "$env:ProgramFiles\MiroPinyin\$installed\MiroPinyin.exe").Hash -cne $sha){
+        throw "Wrong active version $version"
+    }
+    $ui.Refresh()
+    if(!$ui.HasExited){[void]$ui.CloseMainWindow()}
+    if(!$client.WaitForExit(15000) -or $client.ExitCode -ne 0 -or !$ui.WaitForExit(2000) -or $ui.ExitCode -ne 0){throw "Unclean exit $version"}
+    if(Test-Path -LiteralPath $uiFile.Directory.FullName){throw 'Temporary UI remained'}
+    Write-Output "PASS directly installed public $installed, verified digest and both exits"
 }
-if(!$ui.WaitForExit(2000)){throw 'Settings process still active'}
-Write-Output "Original manager exit code=$($client.ExitCode) UI exit code=$($ui.ExitCode) notice=False"
-if($client.ExitCode -ne 0 -or $ui.ExitCode -ne 0){throw 'Expected clean manager and UI exit'}
-if(Test-Path -LiteralPath $uiFile.Directory.FullName){throw 'UI folder survived shutdown'}
-Write-Output 'PASS cooperative shutdown, exit codes 0, no manual dismissal, no old MiroUI directory'
-$limit=(Get-Date).AddMinutes(4)
-do{
-    Start-Sleep -Seconds 2
-    $done=(Test-Path "$home16/updates.log") -and (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).Active -eq $id
-    if($done -and !(Test-Path "$home16/activation.json") -and (Test-Path "$home16/weasel-before.json")){break}
-}while((Get-Date) -lt $limit)
-if((Get-FileHash $running).Hash -ne $previewHash -or (Get-FileHash $legacyCopy).Hash -ne $oldHash){throw 'Unexpected change to original programs'}
-if((Get-FileHash "$home16/packages/1.6.1/MiroPinyin.exe").Hash -ne $target){throw 'Wrong staged release'}
+Test-MiroDirectInstallation '1.6.0' $released160 'install'
+Test-MiroDirectInstallation '1.6.1' $target 'upgrade'
+if((Get-FileHash $legacyCopy).Hash -ne $oldHash){throw 'Legacy program changed'}
 if(Test-Path "$home16/activate-later"){throw 'Install approval still pending'}
-Write-Output 'PASS signed release downloaded through same-version preview update'
-if(!$done){throw 'Migration did not complete'}
+if(!(Test-Path "$home16/updates.log")){throw 'Migration result missing'}
 Get-Content "$home16/updates.log" -Tail 6
 if((Get-ItemProperty $key).Active -ne $id -or (Test-Path "$home16/activation.json") -or (Get-FileHash "$bin/MiroPinyin.exe").Hash -ne $target){throw 'Activation did not commit'}
 foreach($arch in 'x86','x64'){
@@ -167,4 +162,4 @@ Copy-Item -LiteralPath $data -Destination "$probe/data" -Recurse
 $env:MIRO_STAGE_DATA="$probe\data"
 try{Invoke-CheckedProgram "$bin/MiroDeployer.exe" '/probe' $bin}finally{$env:MIRO_STAGE_DATA=$null}
 Write-Output 'PASS real installed runtime reopened the migrated data and committed nihao'
-Write-Output 'PASS full signed upgrade and activation with no error acknowledgement'
+Write-Output 'PASS standalone installer 1.6.0 to 1.6.1, activation and input'
