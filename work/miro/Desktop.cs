@@ -8,9 +8,22 @@ using Microsoft.Win32;
 namespace Miro;
 
 internal static class Desktop {
+    internal static void CleanupUi(DirectoryInfo folder){
+        var program=Path.Combine(folder.FullName,"MiroUI.exe");
+        for(int delay=20;;delay*=2){
+            try{File.Delete(program);folder.Delete();return;}
+            catch(Exception e)when(e is IOException or UnauthorizedAccessException){
+                // A busy temporary file must not block the signed updater.
+                if(delay>160||!Manager.BusyFile(e))return;
+                Thread.Sleep(delay);
+            }
+        }
+    }
+
     internal static int Run(Manager manager){
         var folder=Directory.CreateTempSubdirectory("MiroUI-");
         var program=Path.Combine(folder.FullName,"MiroUI.exe");
+        bool canClean=true;
         try{
             using(var source=typeof(Desktop).Assembly.GetManifestResourceStream("MiroUI.exe")!)
             using(var output=new FileStream(program,FileMode.CreateNew,FileAccess.Write))source.CopyTo(output);
@@ -32,14 +45,20 @@ internal static class Desktop {
                 child.StandardInput.WriteLine(response);
                 if(manager.ExitForUpdate){
                     child.StandardInput.Close();
-                    if(!child.WaitForExit(4000))child.Kill();
+                    try{
+                        child.CloseMainWindow();
+                        if(!child.WaitForExit(4000)){
+                            child.Kill();
+                            canClean=child.WaitForExit(2000);
+                        }
+                    }catch(InvalidOperationException)when(child.HasExited){}
                     return 0;
                 }
             }
             child.WaitForExit();return child.ExitCode;
         }finally{
             manager.FinishJob();
-            try{File.Delete(program);folder.Delete();}catch(IOException){}
+            if(canClean)CleanupUi(folder);
         }
     }
 

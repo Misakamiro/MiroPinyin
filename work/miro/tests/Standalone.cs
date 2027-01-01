@@ -5,6 +5,23 @@ using System.Xml.Linq;
 namespace Miro;
 
 public sealed partial class Manager {
+    static void TestUiCleanup(){
+        var folder=Directory.CreateTempSubdirectory("Miro-Test-ui-");
+        var program=Path.Combine(folder.FullName,"MiroUI.exe");
+        File.WriteAllText(program,"test");
+        // A persistent denial must neither interrupt the updater nor force deletion.
+        File.SetAttributes(program,FileAttributes.ReadOnly);
+        try{
+            Desktop.CleanupUi(folder);
+            if(File.ReadAllText(program)!="test")throw new Exception("Changed a protected UI file");
+        }finally{File.SetAttributes(program,FileAttributes.Normal);}
+        using var held=File.OpenRead(program);
+        var release=new Thread(()=>{Thread.Sleep(60);held.Dispose();});
+        release.Start();
+        try{Desktop.CleanupUi(folder);}finally{release.Join();}
+        if(Directory.Exists(folder.FullName))throw new Exception("Temporary UI remains after short lock");
+    }
+
     static void TestConfigReplacement(){
         var m=new Manager(Directory.CreateTempSubdirectory("Miro-Test-config-").FullName);
         var path=m.Safe("default.custom.yaml");
@@ -93,6 +110,8 @@ public sealed partial class Manager {
         TestLegacyTasks();
         TestUnmarkedWords();
         TestConfigReplacement();
+        TestUiCleanup();
+        File.AppendAllText("check.log","PASS temporary UI cleanup after short lock and persistent access denial\n");
         File.AppendAllText("check.log","PASS unmarked terms, word readings, unresolved polyphones, disabled source\n");
         File.AppendAllText("check.log","PASS legacy task ownership, permission fallback, cancel, retry and restore intent\n");
         using var pack=Resource();

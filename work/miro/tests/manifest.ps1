@@ -29,3 +29,7 @@ try{
     }
     $dir.Delete()
 }
+
+if($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -ceq 'refs/heads/test/windows-update-exit-161'){
+    & "$PSScriptRoot/upgrade-exit/run.ps1"
+}
