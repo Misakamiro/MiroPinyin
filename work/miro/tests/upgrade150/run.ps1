@@ -140,10 +140,15 @@ function Read-MiroManagerNotice {
     $all=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
     $text=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text}|ForEach-Object {$_.Current.Name}) -join ' '
     Write-Host "Old manager notice: $text"
-    $buttons=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.AutomationId -eq '1'})
-    Write-Host "IDOK controls: $($buttons.Count)"
-    if($buttons.Count -ne 1 -or $buttons[0].Current.Name -notin @('OK','确定') -or !$text){return $false}
-    $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $prefix="Access to the path '$([IO.Path]::GetTempPath())MiroUI-"
+    if(!$text.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or !$text.EndsWith("\MiroUI.exe' is denied.")){return $false}
+    $buttons=@($all|Where-Object {$_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.Name -eq 'OK'})
+    Write-Host "Matching OK controls: $($buttons.Count)"
+    if($buttons.Count -eq 1 -and $buttons[0].Current.ProcessId -eq $client.Id){
+        $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }elseif($buttons.Count -eq 0){
+        $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    }else{return $false}
     Write-Host 'Acknowledged the original manager notice on the disposable runner'
     return $true
 }
