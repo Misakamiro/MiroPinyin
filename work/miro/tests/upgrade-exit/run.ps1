@@ -36,15 +36,15 @@ $fixture=(Get-Content "$official/sandbox.txt" -Raw).Trim()
 if((Split-Path $fixture -Leaf) -notlike 'Miro-Test-*'){throw 'Unsafe test directory'}
 Write-Output 'PASS original release v1.5.0 SHA-256 and isolated tests'
 
-$target='335F879EEBD8D96C3365934D3E164ECC35C4059DDD79D1761F469A1F85DE91C4'
+$target='A6CCC509596F51745869BBBE062BDCF15EA370CDB8CD534AB34156BB0FDF8EFA'
 $oldHash=(Get-FileHash -LiteralPath $exe).Hash
-$id='1.6.0-'+$target.Substring(0,16)
+$id='1.6.1-'+$target.Substring(0,16)
 $bin="$env:ProgramFiles\MiroPinyin\$id"
 $latest=Invoke-RestMethod 'https://api.github.com/repos/Misakamiro/MiroPinyin/releases/latest'
 $public=@($latest.assets|Where-Object name -eq 'MiroPinyin.exe')
-if($latest.draft -or $latest.prerelease -or !$latest.immutable -or $latest.tag_name -cne 'v1.6.0' -or
+if($latest.draft -or $latest.prerelease -or !$latest.immutable -or $latest.tag_name -cne 'v1.6.1' -or
    $public.Count -ne 1 -or $public[0].digest -ne "sha256:$target"){throw 'Unexpected production release'}
-Write-Output "PASS immutable v1.6.0 release $id"
+Write-Output "PASS immutable v1.6.1 release $id"
 
 # Populate a legacy profile using only data from the official isolated test.
 Copy-Item -LiteralPath "$fixture/data" -Destination $legacyData -Recurse
@@ -78,8 +78,8 @@ if(!$before.Enabled -or $before.Definition.Actions.Count -ne 1 -or
 # The app gets a dedicated WebView2 profile and a loopback port only on this disposable runner.
 $running=(Resolve-Path "$fixtures/../../../../dist/MiroPinyin.exe").Path
 $previewHash=(Get-FileHash $running).Hash
-if($previewHash -eq $target -or (Get-Item $running).VersionInfo.FileVersion -ne '1.6.0.0'){throw 'Not the branch build'}
-Write-Output "Branch build 1.6.0-$($previewHash.Substring(0,16))"
+if($previewHash -eq $target -or (Get-Item $running).VersionInfo.FileVersion -ne '1.6.1.0'){throw 'Not the branch build'}
+Write-Output "Branch build 1.6.1-$($previewHash.Substring(0,16))"
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $listener.Start()
 $port=$listener.LocalEndpoint.Port
@@ -119,7 +119,7 @@ do{
     if($done -and !(Test-Path "$home16/activation.json") -and (Test-Path "$home16/weasel-before.json")){break}
 }while((Get-Date) -lt $limit)
 if((Get-FileHash $running).Hash -ne $previewHash -or (Get-FileHash $legacyCopy).Hash -ne $oldHash){throw 'Unexpected change to original programs'}
-if((Get-FileHash "$home16/packages/1.6.0/MiroPinyin.exe").Hash -ne $target){throw 'Wrong staged release'}
+if((Get-FileHash "$home16/packages/1.6.1/MiroPinyin.exe").Hash -ne $target){throw 'Wrong staged release'}
 if(Test-Path "$home16/activate-later"){throw 'Install approval still pending'}
 Write-Output 'PASS signed release downloaded through same-version preview update'
 if(!$done){throw 'Migration did not complete'}

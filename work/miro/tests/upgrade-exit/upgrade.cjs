@@ -25,7 +25,7 @@ async function run() {
   page.setDefaultTimeout(30000);
   try {
     await page.locator('#note').filter({ hasText: '设置已加载' }).waitFor();
-    const version = '1.6.0 测试版';
+    const version = '1.6.1 测试版';
     await page.locator('#version').filter({hasText:version+' · Windows x64'}).waitFor();
     await page.getByRole('button',{name:'安装 Miro 拼音',exact:true}).click();
     await page.getByRole('heading',{name:'确认操作',exact:true}).waitFor();
@@ -38,10 +38,10 @@ async function run() {
     await page.locator('nav button[data-page="6"]').click();
     await page.getByText('当前版本 '+version+' · Windows x64', {exact:true}).waitFor();
     await page.getByRole('button', {name:'检查更新', exact:true}).click();
-    await page.locator('article p').filter({hasText:/^新版 1\.6\.0 /}).waitFor({timeout:75000});
-    console.log('PASS '+version+' UI offered public stable 1.6.0');
+    await page.locator('article p').filter({hasText:/^新版 1\.6\.1 /}).waitFor({timeout:75000});
+    console.log('PASS '+version+' UI offered public stable 1.6.1');
     await page.getByRole('button', {name:'立即更新', exact:true}).click();
-    await page.getByRole('heading', {name:'更新至 1.6.0', exact:true}).waitFor();
+    await page.getByRole('heading', {name:'更新至 1.6.1', exact:true}).waitFor();
     const closed = Promise.race([
       page.waitForEvent('close', {timeout: 240000}),
       new Promise(resolve => browser.once('disconnected', resolve))
