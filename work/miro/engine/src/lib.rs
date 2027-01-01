@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     ffi::{c_char, CStr},
     path::Path,
-    sync::{atomic::{AtomicUsize, Ordering}, Mutex},
+    sync::Mutex,
     time::Instant,
 };
 
@@ -30,12 +30,69 @@ struct Cache {
     prior: Vec<i64>,
     paths: Vec<Vec<i64>>,
 }
+// Pause only short-word reviews. A single slow call can be a scheduling
+// spike, while repeated timeouts need the original full backoff.
+#[derive(Default)]
+enum LastTimeout {
+    #[default]
+    None,
+    PreviousField,
+    CurrentField,
+}
+
+#[derive(Default)]
+struct ShortPause {
+    remaining: u8,
+    timeout: LastTimeout,
+}
+
+impl ShortPause {
+    fn clear_field(&mut self) {
+        self.remaining = 0;
+        if let LastTimeout::CurrentField = self.timeout {
+            self.timeout = LastTimeout::PreviousField;
+        }
+    }
+
+    fn skip(&mut self) -> bool {
+        if self.remaining == 0 {
+            return false;
+        }
+        self.remaining -= 1;
+        true
+    }
+
+    fn finish(&mut self, scores: Result<Vec<f32>>, elapsed_us: u128) -> Option<Vec<f32>> {
+        match scores {
+            Ok(values) if elapsed_us <= 1500 => {
+                self.timeout = LastTimeout::None;
+                Some(values)
+            }
+            Ok(_) => {
+                self.remaining = match self.timeout {
+                    LastTimeout::None => 1,
+                    LastTimeout::PreviousField => 2,
+                    LastTimeout::CurrentField => 12,
+                };
+                self.timeout = LastTimeout::CurrentField;
+                None
+            }
+            Err(_) => {
+                self.remaining = 12;
+                self.timeout = LastTimeout::None;
+                None
+            }
+        }
+    }
+}
+
 pub struct Model {
     session: Session,
     vocab: HashMap<char, i64>,
     layers: i64,
     heads: i64,
     cache: Option<Cache>,
+    short_pause: ShortPause,
 }
 impl Model {
     pub fn load(runtime: &Path, dir: &Path, kind: &str) -> Result<Self> {
@@ -78,10 +135,14 @@ impl Model {
             layers,
             heads,
             cache: None,
+            short_pause: ShortPause::default(),
         })
     }
     pub fn clear(&mut self) {
         self.cache = None;
+        // The first request after focus is always eligible. Only the
+        // previous timeout bit survives, never words or cached states.
+        self.short_pause.clear_field();
     }
     fn empty(&self, prior: Vec<i64>) -> Result<Cache> {
         let tensor =
@@ -310,6 +371,53 @@ fn sentence_pair(request: &str) -> Option<([&str; 2], f32)> {
 mod tests {
     use super::*;
     #[test]
+    fn only_repeated_timeouts_trigger_the_full_pause() {
+        let mut pause = ShortPause::default();
+        for expected in [1, 12, 12] {
+            assert!(pause.finish(Ok(vec![1.0]), 1501).is_none());
+            for _ in 0..expected {
+                assert!(pause.skip());
+            }
+            assert!(!pause.skip());
+        }
+        assert_eq!(pause.finish(Ok(vec![2.0]), 1500), Some(vec![2.0]));
+        assert!(pause.finish(Ok(vec![0.0]), 1501).is_none());
+        assert!(pause.skip());
+        assert!(!pause.skip());
+    }
+
+    #[test]
+    fn focus_clears_the_wait_but_remembers_only_a_timeout() {
+        let mut pause = ShortPause::default();
+        assert!(pause.finish(Ok(vec![]), 1501).is_none());
+        pause.clear_field();
+        pause.clear_field();
+        assert!(!pause.skip());
+        assert!(pause.finish(Ok(vec![]), 1501).is_none());
+        assert!(pause.skip());
+        assert!(pause.skip());
+        assert!(!pause.skip());
+        assert!(pause.finish(Ok(vec![]), 1501).is_none());
+        assert_eq!(pause.remaining, 12);
+        pause.clear_field();
+        assert!(!pause.skip());
+        assert!(pause.finish(Ok(vec![]), 1500).is_some());
+        assert!(pause.finish(Ok(vec![]), 1501).is_none());
+        assert_eq!(pause.remaining, 1);
+    }
+
+    #[test]
+    fn inference_error_is_not_a_timeout() {
+        let mut pause = ShortPause::default();
+        assert!(pause.finish(Err("model error".into()), 100).is_none());
+        assert!(matches!(pause.timeout, LastTimeout::None));
+        for _ in 0..12 {
+            assert!(pause.skip());
+        }
+        assert!(!pause.skip());
+    }
+
+    #[test]
     #[ignore = "requires IME_BIN pointing to an extracted test runtime"]
     fn reuse_single_context_without_changing_scores() -> Result<()> {
         let dir = std::path::PathBuf::from(std::env::var_os("IME_BIN").unwrap()).join("miro-lm");
@@ -325,8 +433,14 @@ mod tests {
         assert!(model.cache.as_ref().is_some_and(|c| c.paths.is_empty()));
         assert_eq!(model.score(prior, &next)?, expected);
         assert_eq!(model.score(prior, &words)?, expected_words);
+        assert!(model.short_pause.finish(Ok(vec![]), 1501).is_none());
         model.clear();
         assert!(model.cache.is_none());
+        assert!(!model.short_pause.skip());
+        assert!(matches!(model.short_pause.timeout, LastTimeout::PreviousField));
+        assert!(model.short_pause.finish(Ok(vec![]), 100).is_some());
+        model.clear();
+        assert!(matches!(model.short_pause.timeout, LastTimeout::None));
         Ok(())
     }
     #[test]
@@ -424,7 +538,6 @@ fn local_prior(text: &str) -> Option<&str> {
     suffix
 }
 static SHARED: Mutex<Option<Model>> = Mutex::new(None);
-static SKIP: AtomicUsize = AtomicUsize::new(0);
 #[no_mangle]
 pub extern "C" fn miro_load() -> bool {
     std::panic::catch_unwind(|| {
@@ -449,7 +562,6 @@ pub extern "C" fn miro_load() -> bool {
 }
 #[no_mangle]
 pub extern "C" fn miro_clear() {
-    SKIP.store(0, Ordering::Relaxed);
     if let Ok(mut slot) = SHARED.lock() {
         if let Some(m) = slot.as_mut() {
             m.clear()
@@ -461,7 +573,6 @@ pub extern "C" fn miro_unload() {
     if let Ok(mut slot) = SHARED.lock() {
         *slot = None;
     }
-    SKIP.store(0, Ordering::Relaxed);
 }
 
 fn pick_sentence(words: &str, start: Instant) -> usize {
@@ -509,7 +620,11 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
             return pick_sentence(words, start);
         }
         let Some(prior) = local_prior(prior) else { return 0 };
-        if SKIP.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+        let Ok(mut slot) = SHARED.try_lock() else {
+            return 0;
+        };
+        let Some(m) = slot.as_mut() else { return 0 };
+        if m.short_pause.skip() {
             return 0;
         }
         let pool = words.split('|').take(12).collect::<Vec<_>>();
@@ -519,10 +634,6 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
         {
             return 0;
         }
-        let Ok(mut slot) = SHARED.try_lock() else {
-            return 0;
-        };
-        let Some(m) = slot.as_mut() else { return 0 };
         // An unknown character's token penalty is not contextual evidence
         // against a learned name. Keep a known pair if only the third is unknown.
         let known = pool
@@ -533,22 +644,18 @@ pub unsafe extern "C" fn miro_pick(prior: *const c_char, words: *const c_char) -
             return 0;
         }
         let count = if singles { pool.len() } else { known };
-        match m.score(prior, &pool[..count]) {
-            Ok(mut scores) if start.elapsed().as_micros() <= 1500 => {
-                if singles && known < count {
-                    for i in known..count {
-                        if !m.vocab.contains_key(&pool[i].chars().next().unwrap()) {
-                            scores[i] = f32::NEG_INFINITY;
-                        }
-                    }
+        let result = m.score(prior, &pool[..count]);
+        let Some(mut scores) = m.short_pause.finish(result, start.elapsed().as_micros()) else {
+            return 0;
+        };
+        if singles && known < count {
+            for i in known..count {
+                if !m.vocab.contains_key(&pool[i].chars().next().unwrap()) {
+                    scores[i] = f32::NEG_INFINITY;
                 }
-                context_winner(prior, &scores, pool[0].chars().count())
-            }
-            _ => {
-                SKIP.store(12, Ordering::Relaxed);
-                0
             }
         }
+        context_winner(prior, &scores, pool[0].chars().count())
     })
     .unwrap_or(0)
 }
