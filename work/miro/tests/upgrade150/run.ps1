@@ -1,6 +1,7 @@
 # This integration test modifies only a fresh GitHub-hosted Windows runner.
-param([switch]$Direct)
+param([switch]$Direct,[switch]$Preview)
 $ErrorActionPreference='Stop'
+if($Direct -and $Preview){throw 'Choose one upgrade path'}
 trap { Write-Output $_.ScriptStackTrace; break }
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
    $env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REPOSITORY -ne 'Misakamiro/MiroPinyin' -or
@@ -78,6 +79,12 @@ if(!$before.Enabled -or $before.Definition.Actions.Count -ne 1 -or
 
 # The app gets a dedicated WebView2 profile and a loopback port only on this disposable runner.
 $running=[IO.Path]::GetFullPath($exe)
+if($Preview){
+    $running=(Resolve-Path "$fixtures/../../../../dist/MiroPinyin.exe").Path
+    $previewHash=(Get-FileHash $running).Hash
+    if($previewHash -eq $target -or (Get-Item $running).VersionInfo.FileVersion -ne '1.6.0.0'){throw 'Not the branch build'}
+    Write-Output "Branch build 1.6.0-$($previewHash.Substring(0,16))"
+}
 if($Direct){
     $download=New-Item -ItemType Directory -Path "$lab/independent"
     $running=Join-Path $download.FullName 'MiroPinyin.exe'
@@ -92,8 +99,8 @@ $port=$listener.LocalEndpoint.Port
 $listener.Stop()
 $webSettings=@{WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"; WEBVIEW2_USER_DATA_FOLDER="$lab\WebView"}
 $client=Start-Process -FilePath $running -WorkingDirectory (Split-Path $running -Parent) -PassThru -WindowStyle Hidden -Environment $webSettings
-Write-Output "Original manager PID $($client.Id) direct=$Direct"
-node "$fixtures/upgrade.cjs" $port $Direct.IsPresent
+Write-Output "Original manager PID $($client.Id) direct=$Direct preview=$Preview"
+node "$fixtures/upgrade.cjs" $port $Direct.IsPresent $Preview.IsPresent
 if($LASTEXITCODE){throw 'Published client UI failed'}
 
 function Show-DrillFailure {
@@ -121,7 +128,7 @@ function Show-DrillFailure {
 }
 function Read-MiroManagerNotice {
     # A debugger disconnect does not establish that the manager exited. Check
-    # for a one-button notice belonging to the tested 1.5.0 process only.
+    # for a one-button notice belonging to the tested process only.
     $client.Refresh()
     if($client.HasExited -or !$client.MainWindowHandle){return $false}
     $win=[System.Windows.Automation.AutomationElement]::FromHandle($client.MainWindowHandle)
@@ -144,7 +151,7 @@ if(!$Direct){
     }
     if(!$client.WaitForExit(15000)){
         Show-DrillFailure
-        throw 'Original 1.5.0 process did not exit'
+        throw 'Original manager process did not exit'
     }
     Write-Output "Original manager exit code=$($client.ExitCode) notice=$notice"
     if($client.ExitCode -ne 0 -and !$notice){throw 'Unexpected legacy exit without a message'}
@@ -152,11 +159,16 @@ if(!$Direct){
 $limit=(Get-Date).AddMinutes(4)
 do{
     Start-Sleep -Seconds 2
-    $done=Test-Path "$home16/updates.log"
+    $done=(Test-Path "$home16/updates.log") -and (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).Active -eq $id
     if($done -and !(Test-Path "$home16/activation.json") -and (Test-Path "$home16/weasel-before.json")){break}
 }while((Get-Date) -lt $limit)
 if(!$done){Show-DrillFailure}
-if($Direct){
+if($Preview){
+    if((Get-FileHash $running).Hash -ne $previewHash -or (Get-FileHash $legacyCopy).Hash -ne $oldHash){throw 'Unexpected change to original programs'}
+    if((Get-FileHash "$home16/packages/1.6.0/MiroPinyin.exe").Hash -ne $target){throw 'Wrong staged release'}
+    if(Test-Path "$home16/activate-later"){throw 'Install approval still pending'}
+    Write-Output 'PASS signed release downloaded through same-version preview update'
+}elseif($Direct){
     if((Get-FileHash $running).Hash -ne $target -or (Get-FileHash $legacyCopy).Hash -ne $oldHash -or (Get-FileHash $exe).Hash -ne $oldHash){throw 'The manual route changed a legacy executable'}
     Write-Output 'PASS manual installation preserved both 1.5.0 programs'
 }else{
@@ -209,7 +221,9 @@ $env:MIRO_STAGE_DATA="$probe\data"
 try{Invoke-CheckedProgram "$bin/MiroDeployer.exe" '/probe' $bin}finally{$env:MIRO_STAGE_DATA=$null}
 Write-Output 'PASS real installed runtime reopened the migrated data and committed nihao'
 
-if($Direct){
+if($Preview){
+    Write-Output "PASS public stable 1.6.0 installed from 1.6.0 preview; manager notice=$notice"
+}elseif($Direct){
     Write-Output 'PASS public stable 1.5.0 to 1.6.0 migration using the standalone download'
 }else{
     if((Get-FileHash -LiteralPath "$home15/recovery/1.5.0/MiroPinyin.exe").Hash -cne $oldHash){throw 'Original recovery copy missing'}

@@ -31,5 +31,5 @@ try{
 }
 
 if($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -ceq 'refs/heads/test/windows-v150-to-v160-public'){
-    & "$PSScriptRoot/upgrade150/run.ps1" -Direct
+    & "$PSScriptRoot/upgrade150/run.ps1" -Preview
 }
