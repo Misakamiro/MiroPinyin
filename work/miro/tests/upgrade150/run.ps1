@@ -1,4 +1,5 @@
 # This integration test modifies only a fresh GitHub-hosted Windows runner.
+param([switch]$Direct)
 $ErrorActionPreference='Stop'
 trap { Write-Output $_.ScriptStackTrace; break }
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
@@ -77,14 +78,22 @@ if(!$before.Enabled -or $before.Definition.Actions.Count -ne 1 -or
 
 # The app gets a dedicated WebView2 profile and a loopback port only on this disposable runner.
 $running=[IO.Path]::GetFullPath($exe)
+if($Direct){
+    $download=New-Item -ItemType Directory -Path "$lab/independent"
+    $running=Join-Path $download.FullName 'MiroPinyin.exe'
+    Invoke-WebRequest 'https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.0/MiroPinyin.exe' -OutFile $running -MaximumRetryCount 2 -RetryIntervalSec 4
+    if((Get-FileHash -LiteralPath $running).Hash -cne $target){throw 'Independent installer hash mismatch'}
+    Invoke-CheckedProgram $running '--verify-software 1.6.0' $download.FullName
+    Write-Output 'PASS separate public download v1.6.0 and package self-check'
+}
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $listener.Start()
 $port=$listener.LocalEndpoint.Port
 $listener.Stop()
 $webSettings=@{WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"; WEBVIEW2_USER_DATA_FOLDER="$lab\WebView"}
-$client=Start-Process -FilePath $exe -WorkingDirectory $official -PassThru -WindowStyle Hidden -Environment $webSettings
-Write-Output "Original manager PID $($client.Id)"
-node "$fixtures/upgrade.cjs" $port
+$client=Start-Process -FilePath $running -WorkingDirectory (Split-Path $running -Parent) -PassThru -WindowStyle Hidden -Environment $webSettings
+Write-Output "Original manager PID $($client.Id) direct=$Direct"
+node "$fixtures/upgrade.cjs" $port $Direct.IsPresent
 if($LASTEXITCODE){throw 'Published client UI failed'}
 
 function Show-DrillFailure {
@@ -126,18 +135,20 @@ function Read-MiroManagerNotice {
     Write-Host 'Acknowledged the original manager notice on the disposable runner'
     return $true
 }
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$notice=$false
-for($i=0;$i -lt 24 -and !$client.WaitForExit(500);$i++){
-    if($i -eq 4){Show-DrillFailure}
-    if(Read-MiroManagerNotice){$notice=$true;break}
+if(!$Direct){
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $notice=$false
+    for($i=0;$i -lt 24 -and !$client.WaitForExit(500);$i++){
+        if($i -eq 4){Show-DrillFailure}
+        if(Read-MiroManagerNotice){$notice=$true;break}
+    }
+    if(!$client.WaitForExit(15000)){
+        Show-DrillFailure
+        throw 'Original 1.5.0 process did not exit'
+    }
+    Write-Output "Original manager exit code=$($client.ExitCode) notice=$notice"
+    if($client.ExitCode -ne 0 -and !$notice){throw 'Unexpected legacy exit without a message'}
 }
-if(!$client.WaitForExit(15000)){
-    Show-DrillFailure
-    throw 'Original 1.5.0 process did not exit'
-}
-Write-Output "Original manager exit code=$($client.ExitCode) notice=$notice"
-if($client.ExitCode -ne 0 -and !$notice){throw 'Unexpected legacy exit without a message'}
 $limit=(Get-Date).AddMinutes(4)
 do{
     Start-Sleep -Seconds 2
@@ -145,9 +156,14 @@ do{
     if($done -and !(Test-Path "$home16/activation.json") -and (Test-Path "$home16/weasel-before.json")){break}
 }while((Get-Date) -lt $limit)
 if(!$done){Show-DrillFailure}
-if((Get-FileHash $running).Hash -ne $target -or (Get-FileHash $legacyCopy).Hash -ne $target){throw 'Helper did not replace both copies'}
-Write-Output 'PASS helper replaced primary and scheduled program with the verified executable'
-if(!$done){throw 'No automatic migration after --updated'}
+if($Direct){
+    if((Get-FileHash $running).Hash -ne $target -or (Get-FileHash $legacyCopy).Hash -ne $oldHash -or (Get-FileHash $exe).Hash -ne $oldHash){throw 'The manual route changed a legacy executable'}
+    Write-Output 'PASS manual installation preserved both 1.5.0 programs'
+}else{
+    if((Get-FileHash $running).Hash -ne $target -or (Get-FileHash $legacyCopy).Hash -ne $target){throw 'Helper did not replace both copies'}
+    Write-Output 'PASS helper replaced primary and scheduled program with the verified executable'
+}
+if(!$done){throw 'Migration did not complete'}
 Get-Content "$home16/updates.log" -Tail 6
 if((Get-ItemProperty $key).Active -ne $id -or (Test-Path "$home16/activation.json") -or (Get-FileHash "$bin/MiroPinyin.exe").Hash -ne $target){throw 'Activation did not commit'}
 foreach($arch in 'x86','x64'){
@@ -159,7 +175,7 @@ foreach($arch in 'x86','x64'){
 }
 if(!(Get-Process MiroServer -ErrorAction SilentlyContinue |Where-Object Path -eq "$bin\MiroServer.exe")){throw 'Service not active'}
 Invoke-CheckedProgram "$bin/MiroDeployer.exe" '/ready' $bin
-Write-Output 'PASS --verify-software, --updated, x86/x64 COM registration, active version and service session'
+Write-Output 'PASS x86/x64 COM registration, active version and service session'
 $migrated=Get-Content "$home16/options.json" -Raw|ConvertFrom-Json
 if(!$migrated.Ice -or $migrated.Count -ne 7 -or $migrated.Smart -or $migrated.Days -ne 7){throw 'Options changed'}
 foreach($file in $learned.Keys){
@@ -193,6 +209,10 @@ $env:MIRO_STAGE_DATA="$probe\data"
 try{Invoke-CheckedProgram "$bin/MiroDeployer.exe" '/probe' $bin}finally{$env:MIRO_STAGE_DATA=$null}
 Write-Output 'PASS real installed runtime reopened the migrated data and committed nihao'
 
-if((Get-FileHash -LiteralPath "$home15/recovery/1.5.0/MiroPinyin.exe").Hash -cne $oldHash){throw 'Original recovery copy missing'}
-Write-Output 'PASS original 1.5.0 recovery binary retained'
-Write-Output "PASS public stable 1.5.0 to 1.6.0 online upgrade; legacy notice=$notice"
+if($Direct){
+    Write-Output 'PASS public stable 1.5.0 to 1.6.0 migration using the standalone download'
+}else{
+    if((Get-FileHash -LiteralPath "$home15/recovery/1.5.0/MiroPinyin.exe").Hash -cne $oldHash){throw 'Original recovery copy missing'}
+    Write-Output 'PASS original 1.5.0 recovery binary retained'
+    Write-Output "PASS public stable 1.5.0 to 1.6.0 online upgrade; legacy notice=$notice"
+}

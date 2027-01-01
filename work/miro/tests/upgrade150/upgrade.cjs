@@ -1,8 +1,10 @@
-// No synthetic feed or application changes. Exercise the 1.5.0 release's own UI.
+// Exercise public release UIs with no synthetic feed or application changes.
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 const port = Number(process.argv[2]);
+assert(['True', 'False'].includes(process.argv[3]));
+const direct = process.argv[3] === 'True';
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
 assert.equal(process.env.GITHUB_REF, 'refs/heads/test/windows-v150-to-v160-public');
 assert(Number.isInteger(port) && port > 1024 && port < 65536);
@@ -25,6 +27,21 @@ async function run() {
   page.setDefaultTimeout(30000);
   try {
     await page.locator('#note').filter({ hasText: '设置已加载' }).waitFor();
+    if (direct) {
+      await page.locator('#version').filter({hasText:'1.6.0 · Windows x64'}).waitFor();
+      await page.getByRole('button',{name:'安装 Miro 拼音',exact:true}).click();
+      await page.getByRole('heading',{name:'确认操作',exact:true}).waitFor();
+      await page.locator('dialog').getByRole('button',{name:'继续',exact:true}).click();
+      await page.locator('dialog h2').filter({hasText:/^操作(完成|未完成)$/}).waitFor({timeout:240000});
+      assert.equal(await page.locator('dialog h2').innerText(),'操作完成');
+      await page.locator('dialog').getByRole('button',{name:'关闭',exact:true}).click();
+      await page.locator('#status').filter({hasText:'Miro 拼音已安装'}).waitFor();
+      await page.locator('nav button[data-page="6"]').click();
+      await page.getByRole('button',{name:'检查更新',exact:true}).click();
+      await page.getByText('当前已是最新版本。',{exact:true}).waitFor({timeout:75000});
+      console.log('PASS official 1.6.0 download UI installed and rejected a same-version update');
+      return;
+    }
     await page.locator('nav button[data-page="6"]').click();
     await page.getByText('当前版本 1.5.0 · Windows x64', {exact:true}).waitFor();
     await page.getByRole('button', {name:'检查更新', exact:true}).click();
