@@ -28,6 +28,11 @@ def run(phase):
         return items
 
     try:
+        if phase in ('simultaneous','reopen'):
+            for code,word in ([('shi','实'),('xin','信'),('he','合')] if phase=='simultaneous'
+                              else [('ming','名'),('hai','海'),('ni','尼')]):
+                confirm(word,e.enter(code))
+            return
         raw='dyoqian'
         if phase=='restart':
             assert e.enter(raw,'费用合计')[0]=='多钱'
@@ -120,13 +125,28 @@ if __name__=='__main__':
     if len(sys.argv)==2 and root.parent.name.startswith('Miro-Test-correction-votes-'):
         run(sys.argv[1])
     else:
-        for steps in (('no-proof',),('mistake',),('spelling','replace','restart')):
+        for steps in (('no-proof',),('mistake',),('spelling','replace','restart'),('simultaneous','reopen')):
             with tempfile.TemporaryDirectory(prefix='Miro-Test-correction-votes-') as folder:
                 lab=Path(folder)/'data'
                 shutil.copytree(root,lab,ignore=shutil.ignore_patterns('*.userdb*','user.yaml','miro_choices.stats*','*.log'))
+                if steps[0]=='simultaneous':
+                    # Many records can share the one-second timestamp. The
+                    # newest manual choices must survive a flush and reload.
+                    src=lab/'lua/miro_memory.lua'
+                    clock='local os=setmetatable({time=function() return 1700000000 end},{__index=os})\n'
+                    src.write_text(clock+src.read_text('utf8'),'utf8')
+                    path=lab/'miro_choices.stats'
+                    seeded=[f'zzz\t{chr(0x4e00+n)}\t1\t0\t1700000000' for n in range(512)]
+                    path.write_text('1\n'+'\n'.join(seeded)+'\n','utf8')
                 for phase in steps:
                     subprocess.run([sys.executable,'-B','-X','utf8',__file__,phase],
                                    env=dict(os.environ,MIRO_LAB=str(lab)),check=True)
+                if steps[0]=='simultaneous':
+                    rows=path.read_text('utf8').splitlines()[1:]
+                    assert rows[6:]==seeded[:506],'Unstable eviction of equal-time choices'
+                    assert [r.split('\t')[1] for r in rows[:6]]==list('尼海名合信实')
+                    assert all(len(r.split('\t'))==5 for r in rows)
+                    continue
                 if steps==('mistake',):
                     lines=(lab/'miro_choices.stats').read_text('utf8').splitlines()[1:]
                     net={s[1]:int(s[2])-int(s[3]) for s in (line.split('\t') for line in lines)}

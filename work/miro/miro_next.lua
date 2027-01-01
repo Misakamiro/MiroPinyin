@@ -154,9 +154,15 @@ local function afterCommit(env,ctx,prior,text,spelling,quiet,manual)
       local kind=cand and cand:get_genuine().type
       if kind=='phrase' or kind=='user_phrase' or kind=='miro_context' or kind=='miro_favorite' then
         local first=parts:match('^([a-z]+)%.')
-        if first and #first>=2 then
-          local undo=memory.noteSingle(first,text:sub(1,3),false,true)
-          if env.last then env.last.undoSingle=undo end
+        local last=parts:match('%.([a-z]+)$')
+        local undoFirst=first and #first>=2 and memory.noteSingle(first,text:sub(1,3),false,'first')
+        local undoLast=last and #last>=2 and memory.noteSingle(last,text:sub(-3),false,'last')
+        if env.last and (undoFirst or undoLast) then
+          -- The two edges may share a syllable or even be the same character.
+          env.last.undoSingle=function()
+            if undoLast then undoLast() end
+            if undoFirst then undoFirst() end
+          end
         end
       end
     end
@@ -218,13 +224,70 @@ local function promoteSentence(ctx,request)
   end
 end
 
+-- Reuse the current native translations only for short exact inputs.
+-- Longer spellings can acquire new repairs when the leading term changes.
+local function promoteOnPage(ctx,request,page)
+  local raw,first=request:match('^([a-z]+)|([^|]+)|')
+  local result=ctx:get_property('miro_best')
+  if not raw or #raw>=8 or (#first~=3 and #first~=6) or raw~=ctx.input or ctx.caret_pos~=#raw or
+     not ctx:get_option('miro_neural') or result:sub(1,#request+1)~=request..'|' or
+     ctx:get_property('miro_span'):sub(1,#raw+1)==raw..'|' or ctx:get_property('miro_edit')~='' or
+     ctx:get_property('miro_locked')~='' or ctx:get_property('miro_retry')~='' then return end
+  local word=result:sub(#request+2)
+  if #word~=#first or word==first or not (request..'|'):find('|'..word..'|',1,true) then return end
+  if #word==3 and not lattice.onlyReading(raw,word) then return end
+  local seg=not ctx.composition:empty() and ctx.composition:back()
+  if not seg or not seg.menu or seg.start~=0 or seg._end~=#raw or seg.selected_index~=0 then return end
+  local old=seg.menu
+  local stop=math.min(page,old:candidate_count())
+  if #word==6 and stop<page then return end
+  local index,chosen
+  for i=0,stop-1 do
+    local c=old:get_candidate_at(i)
+    if not c or i==0 and c.text~=first then return end
+    -- A partial translation or a spare completion slot can acquire a
+    -- different spelling suggestion when a two-character word wins.
+    if #word==6 and (c._end~=#raw or #c.text<6 or
+       i>=stop-2 and c:get_genuine().type=='completion') then return end
+    if i==0 or c.text==word then
+      if c.start~=0 or c._end~=#raw or c.type~='phrase' and c.type~='user_phrase' then return end
+      if i>0 then
+        chosen=Candidate('miro_context',0,#raw,c.text,c.comment)
+        chosen.preedit=c.preedit
+        index=i
+        if #word==3 then break end
+      end
+    end
+  end
+  if not chosen then return end
+  -- Keep native objects for manual selection and learning. The model
+  -- winner alone gets a temporary wrapper, as in a full refresh.
+  local nextMenu=Menu()
+  nextMenu:add_translation(Translation(function()
+    yield(chosen)
+    local i=0
+    while true do
+      local c=old:get_candidate_at(i)
+      if not c then return end
+      if i~=index then yield(c) end
+      i=i+1
+    end
+  end))
+  nextMenu:prepare(stop)
+  if nextMenu:candidate_count()~=stop then return end
+  seg.menu=nextMenu
+  return true
+end
+
 local function editKey(ctx,env,key)
   if ctx:get_property("miro_refresh")=="1" then
     ctx:set_property("miro_refresh","")
     if allowed(ctx) and not env.edit then
       local request=ctx:get_property("miro_pool")
       if request:match("^[a-z]+|[~!]") then promoteSentence(ctx,request)
-      else ctx:refresh_non_confirmed_composition() end
+      elseif not promoteOnPage(ctx,request,env.engine.schema.page_size or 7) then
+        ctx:refresh_non_confirmed_composition()
+      end
     end
     return 1
   end

@@ -986,42 +986,60 @@ local function offerRepairs(top,env,raw,state,initial,protected,recent,nextItem,
   finish()
 end
 
+local function contextualChoice(env,ctx,raw,prior,word,predicted)
+  local links=env.pairs[word]
+  return word==predicted or
+         ctx:get_property('miro_recent'):find('|'..raw..':',1,true) or
+         ctx:get_property('miro_prefix'):find(':'..word,1,true) or
+         memory.preference(env,raw,ctx:get_property('miro_left'))==word or
+         links and links:find('|'..prior:sub(-3)..word..'=',1,true) or
+         pairedWord(env,prior,{[word]=true})
+end
+
 -- Count actual items after deduplication and model review. An optional
 -- last-slot hint must never affect model inputs or hide a personal word.
 local function pageOutput(env,raw,ctx,prior)
   if #raw<2 or #raw>6 then return yield end
-  local single,linked,chosenStart=memory.single(env,raw)
+  local single,starts,chosenStart=memory.single(env,raw)
   local chosen,repeated=single and single.chosen,single and single.repeated
-  local head,headWeight,rival,cue
+  local endings=single and #prior>=3 and single.endings
+  local head,headWeight,rival,cue,whole,anchor
   if #prior>=3 and not ctx:get_option('ascii_mode') and not ctx:get_option('traditionalization') then
     local confirmed=ctx:get_property('miro_preceding')
     if #prior>=6 then
-      head=lattice.publicHead(env,raw,prior,confirmed)
+      head,whole,anchor=lattice.publicHead(env,raw,prior,confirmed)
       cue=topicHead(env,raw,prior,confirmed)
     end
     if not head then head,headWeight,rival=lattice.suffixHead(env,raw,prior,confirmed) end
   end
-  if not (chosen or repeated or linked or head or cue) or ctx:get_property('miro_edit')~='' then return yield end
+  if not (chosen or repeated or starts or head or cue or endings) or ctx:get_property('miro_edit')~='' then return yield end
   local page=math.min(9,env.engine.schema.page_size or 7)
   if page<4 then return yield end
   local n,added,predicted=0
-  local shown=repeated and {}
+  local shown=(repeated or endings or starts) and {}
   local opening=prior=='' and single and not single.opening and chosen
   return function(item)
     local text=item.text
     if text==added then return end
     if n>=page then yield(item) return end
     if text==chosen then chosen,chosenStart=nil,nil end
-    if text==head then head=nil end
+    if text==head then head,anchor=nil,nil end
     if text==cue then cue=nil end
     if text==rival and n<page-1 then rival=nil end
-    if text==linked then linked=nil end
     if #text>=6 and item.type=='miro_prefix' then predicted=text:sub(1,3) end
     n=n+1
     if shown then shown[text]=true end
     if n<page or item._end~=#raw then yield(item) return end
     if not head and cue then head,headWeight,rival=cue,nil,nil end
-    if shown and not (chosen or linked) then
+    local linked=starts and memory.missingStart(raw,starts,shown,text)
+    if endings and not (linked or head or chosenStart) then
+      -- A manually selected character may already occupy this slot.
+      local manual=chosen or single.chosen==text and text
+      if not manual or not contextualChoice(env,ctx,raw,prior,manual,predicted) then
+        chosen=lattice.confirmedEnding(env,raw,prior,ctx:get_property('miro_preceding'),endings,shown,manual) or chosen
+      end
+    end
+    if repeated and not (chosen or linked) then
       -- Tighten the frequency check only for repeats older than a
       -- competing streak. The list is in most-recent-first order.
       local factor=4
@@ -1059,6 +1077,11 @@ local function pageOutput(env,raw,ctx,prior)
       if (not weight or personal and weight<3000 or (personal or head)==cue and weight<reviewWeight) and
          not (links and links:find('|'..prior:sub(-3)..text..'=',1,true)) then
         added=personal or head
+        if anchor and personal and personal~=head and (personal==linked or chosenStart) and
+           not (supported and supported[personal]) and not contextualChoice(env,ctx,raw,prior,personal,predicted) and
+           not lattice.competingHead(env,raw,prior,ctx:get_property('miro_preceding'),anchor,whole,personal) then
+          added=head
+        end
         local kind=personal and 'miro_session' or 'miro_recall'
         local extra=Candidate(kind,0,#raw,added,'')
         extra.preedit=raw

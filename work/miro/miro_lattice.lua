@@ -1158,6 +1158,14 @@ local function publicWord(env,key,word)
   return weight and tonumber(weight)
 end
 
+-- Ambiguous readings still need the full contextual checks on refresh.
+function M.onlyReading(raw,word)
+  local bin=readings[word:sub(1,2)]
+  if not bin then return end
+  local pos,last=bin:find(word,1,true)
+  return pos and bin:find(word..raw..' ',1,true)==pos and not bin:find(word,last+1,true)
+end
+
 -- The text model cannot tell which pronunciation gave a character its
 -- frequency. Only check polyphones when a model win would move one.
 function M.rareReading(env,raw,char)
@@ -1179,6 +1187,65 @@ function M.comparableFrequency(env,raw,head,current,factor)
   -- A spaced repeat alone should not displace a very common reading.
   if factor==4 and b>=1000000 then factor=3 end
   return a*(factor or 4)>=b
+end
+
+-- Locate the literal pinyin prefix before parsing any row. Pattern
+-- matching a whole high-frequency bucket is expensive on the key path.
+local function competingWord(env,code,left,raw,manual,whole)
+  local key=code..raw
+  if not hasPrefix(env,key) then return end
+  local block=bucket(env,key,false)
+  local needle,at="\n"..key,1
+  local row="^[a-z]*:"..left.."([^:\n]+):%d+:([a-z ]+)"
+  local start=#code+#left//3
+  while true do
+    local _,last=block:find(needle,at,true)
+    if not last then return end
+    at=last+1
+    local tail,reading=block:match(row,at)
+    if tail and (tail:sub(1,3)==manual or whole and #tail==6 and tail~=whole) and
+       reading:sub(start,start)==' ' and reading:match('^([a-z]+)',start+1)==raw then return true end
+  end
+end
+
+-- Only the short index has all exact spellings. Keep a manual choice
+-- when another word fits or the chosen character starts a longer phrase.
+local function endingConflict(env,code,left,raw,word,manual)
+  local key=code..raw
+  local block=#key<=12 and wordBlock(env,key)
+  if not block then return true end
+  for other in block:gmatch("\n"..key..":"..left.."(...):") do
+    if other~=word then return true end
+  end
+  return competingWord(env,code,left,raw,manual)
+end
+
+-- A word ending is only a last-slot hint. Require an exact public pair
+-- with a verified suffix of the most recent Miro commit.
+function M.confirmedEnding(env,raw,prior,confirmed,endings,shown,manual)
+  if not env.short or not syllables[raw] then return end
+  local code,left=confirmed:match('([a-z]+):([^|]+)|$')
+  if not left or prior:sub(-#left)~=left then return end
+  local _,parts=M.learnedReading(code,left,true)
+  if not parts then return end
+  local last=left:sub(-3)
+  local sound=parts:match('([a-z]+)$')
+  -- A suffix alone cannot displace a character the user selected.
+  local best
+  for _,char in ipairs(endings) do
+    if not shown[char] and (publicWord(env,code..raw,left..char) or
+       not manual and #left>3 and publicWord(env,sound..raw,last..char)) then
+      if best then return end
+      best=char
+    end
+  end
+  if best and manual and best~=manual then
+    if #left>3 and endingConflict(env,sound,last,raw,best,manual) then return end
+    for prefix,word in confirmed:gmatch('([a-z]+):([^|]+)|') do
+      if prior:sub(-#word)==word and endingConflict(env,prefix,word,raw,best,manual) then return end
+    end
+  end
+  return best
 end
 
 function M.commonOpening(env,raw,word,current)
@@ -1382,7 +1449,7 @@ function M.publicHead(env,raw,prior,confirmed)
       if #prefix<5 or not mayContinue(env,prefix) or not publicWord(env,code,left) then return end
       local file=io.open(env.lex_path,'rb')
       if not file then return end
-      local head,whole
+      local head,whole,only
       for size=#prefix+1,#prefix+6 do
         local start,stop=recoveryRange(env,prefix,size,0)
         if stop<start or stop-start>16384 then file:close() return end
@@ -1391,21 +1458,38 @@ function M.publicHead(env,raw,prior,confirmed)
           if not block or #block~=stop-start then file:close() return end
           for tail,right in ('\n'..block):gmatch('\n'..prefix..'([a-z]+):'..left..'([^\n]+)') do
             local key=raw..tail
-            if #right==6 and #prefix+#tail==size and (publicWord(env,key,right) or 0)>=3000 then
+            if #right==6 and #prefix+#tail==size then
               local _,parts=M.learnedReading(key,right,true)
               if parts==raw..'.'..tail then
-                local char=right:sub(1,3)
-                if head and head~=char then file:close() return end
-                if not head then whole=right elseif whole~=right then whole=nil end
-                head=char
+                if only==nil then only=right elseif only~=right then only=false end
+                if (publicWord(env,key,right) or 0)>=3000 then
+                  local char=right:sub(1,3)
+                  if head and head~=char then file:close() return end
+                  if not head then whole=right elseif whole~=right then whole=nil end
+                  head=char
+                end
               end
             end
           end
         end
       end
       file:close()
-      return head,whole
+      return head,whole,whole and only==whole and code
     end
+  end
+end
+
+-- A personal word start yields only to one verified four-character
+-- phrase. Check explicitly spelt entries as well as inferred readings.
+function M.competingHead(env,raw,prior,confirmed,code,whole,personal)
+  local left=prior:sub(-6)
+  local _,parts=M.learnedReading(code,left,true)
+  if not parts then return true end
+  if competingWord(env,code,left,raw,personal,whole) or
+     competingWord(env,parts:match('([a-z]+)$'),left:sub(-3),raw,personal) then return true end
+  for prefix,word in confirmed:gmatch('([a-z]+):([^|]+)|') do
+    if #word>6 and prior:sub(-#word)==word and
+       competingWord(env,prefix,word,raw,personal) then return true end
   end
 end
 

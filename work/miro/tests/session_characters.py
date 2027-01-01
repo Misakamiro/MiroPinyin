@@ -34,7 +34,210 @@ def verify(phase):
         plain=e.enter('jing','这个')
         short=e.enter('ji')
         assert len(plain)==len(short)==7 and '景' not in plain and '辑' not in short
-        if phase=='restart':return
+        if phase=='restart':
+            accept('qu','去')
+            assert '试' not in e.enter('shi','去'),'A word ending survived restart'
+            return
+        if phase in ('end-conflicts','public-starts'):
+            def select(code,word,prior=''):
+                items=e.enter(code,prior)
+                for _ in range(2):
+                    if word in items:break
+                    items=e.keypress(0xff56)[1]
+                pos=items.index(word)
+                e.keypress(str(pos+1) if pos else ' ')
+                assert e.commit()==word
+
+            if phase=='public-starts':
+                for raw,left,train,prior,head,wanted in (
+                    ('shi',('fangyan','方言'),('shichang','市场'),'市','识','识'),
+                    ('zhi',('kuanxiang','款项'),('zhineng','智能'),'智','支','支'),
+                    ('chen',('putong','普通'),('chenzhi','称职'),'称','衬','衬'),
+                    ('bi',('xuanze','选择'),('bizhi','壁纸'),'壁','彼','彼'),
+                    ('ci',('shiyong','使用'),('cizhuan','瓷砖'),'瓷','磁','瓷'),
+                    ('ban',('shebei','设备'),('banfa','颁发'),'颁','搬','颁'),
+                    ('ba',('sanda','三大'),('bashang','坝上'),'坝','霸','坝')):
+                    focus()
+                    select(*left)
+                    before=e.enter(raw,left[1])
+                    assert before[-1]==head
+                    for _ in range(3):
+                        focus()
+                        select(*train)
+                    focus()
+                    select(raw,prior)
+                    focus()
+                    assert prior in e.enter(raw,left[1]),'Host text alone displaced a choice'
+                    focus()
+                    select(*left)
+                    # Distinguish chen from cheng and bi from biao. 设备搬运 and 使用次数 are real competitors.
+                    # 大坝 supports the old choice even with just one longer match.
+                    assert e.enter(raw,left[1])==before[:6]+[wanted]
+                    e.keypress('7')
+                    assert e.commit()==wanted
+                    if wanted!=prior:
+                        focus()
+                        select(*left)
+                        select(raw,prior,left[1])
+                        select(*left)
+                        assert e.enter(raw,left[1])[0]==prior
+                return
+
+            for raw,manual,before,proof,first,second,left,wanted in (
+                ('jian','检',('tiao','条'),'件',('tiaojian','条件'),('wenjian','文件'),('jiakuai','加快'),'检'),
+                ('han','悍',('yi','遗'),'憾',('quehan','缺憾'),('wuhan','无憾'),('bao','抱'),'憾'),
+                ('ge','隔',('nei','内'),'阁',('louge','楼阁'),('yage','雅阁'),('gao','高'),'隔'),
+                ('wei','胃',('kou','口'),'味',('ziwei','滋味'),('pinwei','品味'),('mei','没'),'胃')):
+                def query():
+                    focus()
+                    select(*left)
+                    return e.enter(raw,left[1])
+
+                focus()
+                select(raw,manual)
+                original_page=query()
+                assert original_page[-1]==manual
+                focus()
+                select(*before)
+                accept(raw,proof,before[1])
+                focus()
+                select(*first)
+                assert query()==original_page
+                focus()
+                select(*second)
+                focus()
+                assert e.enter(raw,left[1])[-1]==manual
+                # Only 抱憾 is unique. Keep alternatives for 高歌, 没胃口 and
+                # a suffix-only match such as 快件 after committing 加快.
+                assert query()==original_page[:6]+[wanted]
+                e.keypress('7')
+                assert e.commit()==wanted
+                if wanted!=manual:
+                    focus()
+                    select(*left)
+                    select(raw,manual,left[1])
+                    select(*left)
+                    assert e.enter(raw,left[1])[0]==manual
+            return
+        if phase in ('word-starts','keep-start','keep-repeat'):
+            original_page=e.enter('ji')
+            assert '技' not in original_page and '机' in original_page
+            for code,word in [('jishu','技术'),('jipiao','机票')]:
+                for _ in range(3):
+                    focus()
+                    accept(code,word)
+                focus()
+                if code=='jishu':
+                    accept('ke','科',manual=True)
+                    accept('ji','技','科')
+                else:
+                    accept('shou','手')
+                    accept('ji','机','手')
+                focus()
+                page=e.enter('ji')
+                assert page==original_page[:6]+['技'],('Visible word start hid another eligible one',word,page)
+            if phase=='word-starts':
+                e.keypress('7')
+                assert e.commit()=='技'
+            elif phase=='keep-start':
+                assert original_page[-1]=='季'
+                for n in range(3):
+                    focus()
+                    accept('jijie','季节')
+                    focus()
+                    assert e.enter('ji')==(page if n<2 else original_page)
+                e.keypress('7')
+                assert e.commit()=='季'
+            else:
+                for _ in range(2):
+                    focus()
+                    accept('si','四',manual=True)
+                    accept('ji','季','四',True)
+                focus()
+                assert '季' in e.enter('ji')
+            return
+        if phase=='end-memory':
+            accept('ce','测')
+            accept('shi','试','测')
+            for code,word in [('ceshi','测试'),('mianshi','面试')]:
+                focus()
+                accept(code,word)
+            focus()
+            accept('qu','去')
+            assert e.enter('shi','去')[-1]=='试'
+            return
+        if phase=='end-reading':
+            accept('chao','超')
+            accept('bao','薄','超')
+            for ending in ('bo','bao'):
+                for prefix,word in [('qing','轻薄'),('dan','单薄')]:
+                    focus()
+                    accept(prefix+ending,word,manual=ending=='bao')
+                focus()
+                accept('zhen','真')
+                items=e.enter('bao','真')
+                if ending=='bo':assert '薄' not in items,items
+                else:assert items[-1]=='薄',items
+            return
+        if phase in ('end-first','end-last','undo-end','shared-edges','end-disabled'):
+            def after_go():
+                focus()
+                accept('qu','去')
+                return e.enter('shi','去')
+
+            def single():
+                focus()
+                items=e.enter('kao')
+                e.keypress(str(items.index('考')+1))
+                assert e.commit()=='考'
+                accept('shi','试','考')
+
+            original_page=after_go()
+            assert len(original_page)==7 and '试' not in original_page
+            if phase!='end-first':single()
+            focus()
+            e.api.RimeSetOption(e.session,b'miro_local_context',0)
+            accept('ceshi','测试')
+            for raw in ('cshi','cesh','cehsi'):
+                focus()
+                words=e.enter(raw)
+                e.keypress(str(words.index('测试')+1))
+                assert e.commit()=='测试'
+            focus()
+            if phase=='shared-edges':accept('qimokaoshi','期末考试')
+            else:accept('ceshi','测试')
+            assert after_go()==original_page,'One full ending, a private word or an abbreviation counted'
+            focus()
+            raw,word,other=('shiyishi','试一试','失意时') if phase=='shared-edges' else ('mianshi','面试','面世')
+            accept(raw,word)
+            if phase in ('undo-end','shared-edges'):
+                for _ in word:e.keypress(0xff08)
+                e.api.RimeSetProperty(e.session,b'miro_erased',str(len(word)).encode())
+                for ch in raw:_,words=e.keypress(ch)
+                e.keypress(str(words.index(other)+1))
+                assert e.commit()==other
+                assert after_go()==original_page,'A replaced ending still counted'
+                focus()
+                accept(raw,word)
+            if phase=='end-disabled':
+                assert after_go()==original_page,'Learning was disabled'
+                return
+            if phase=='end-first':
+                assert after_go()==original_page,'Word endings alone changed the menu'
+                single()
+            focus()
+            assert '试' not in e.enter('shi','去'),'Unconfirmed host text granted a vote'
+            assert '试' not in e.enter('shi')
+            accept('xue','学')
+            assert '试' not in e.enter('shi','学'),'No matching compound'
+            page=after_go()
+            assert page==original_page[:6]+['试'],('Missing confirmed ending',page)
+            assert original_page[-1] in e.keypress(0xff56)[1]
+            assert '试' not in e.enter('shi','去。')
+            assert after_go()==page
+            e.keypress('7')
+            assert e.commit()=='试'
+            return
         if phase=='cue':
             assert '试' not in e.enter('shi','你想')
             accept('ni','你')
@@ -291,11 +494,18 @@ if __name__=='__main__':
             original=schema.read_text('utf8')
             text=original.replace('enable_user_dict: true','enable_user_dict: false')
             assert '  remember: true' in text
-            for phase in ('private','words-first','single-first','replace-word','enabled','separated','competing','weak','cue','restart','replace','disabled','frequencies','opening'):
+            for phase in ('end-memory','restart','end-reading','end-conflicts','public-starts','word-starts','keep-start','keep-repeat',
+                          'private','words-first','single-first','replace-word',
+                          'enabled','separated','competing','weak','cue','end-first','end-last','undo-end','shared-edges','end-disabled',
+                          'replace','disabled','frequencies','opening'):
+                # Only the restart check shares the preceding test's votes.
+                if phase!='restart':(lab/'miro_choices.stats').unlink(missing_ok=True)
                 body=original if phase in ('frequencies','opening') else text
-                schema.write_text(body.replace('  remember: true','  remember: false') if phase=='disabled' else body,'utf8')
+                schema.write_text(body.replace('  remember: true','  remember: false') if phase in ('disabled','end-disabled') else body,'utf8')
                 subprocess.run([sys.executable,'-X','utf8','-B',__file__,phase],check=True,
                                env=dict(os.environ,MIRO_LAB=str(lab)))
+                if phase=='end-memory':
+                    assert not list(lab.glob('miro_choices.stats*')),'A word ending produced persistent votes'
                 for path in lab.glob('miro_choices.stats*'):
                     assert '景' not in path.read_text('utf8'),'Session-only character was persisted'
         print('PASS single-character recall, field boundaries, exact syllables and restart')

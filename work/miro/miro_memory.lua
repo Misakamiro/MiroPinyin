@@ -1,6 +1,7 @@
 local M={}
 local records,epoch,dirty={},nil,0
-local confirmed,pending,singles,starts={},{},{},{}
+local sequence=0
+local confirmed,pending,singles,characterVotes={},{},{},{}
 local maxRecords=512
 local function scope(code,left)
   return left and code..":"..left or code
@@ -21,16 +22,20 @@ local function index(row)
   end
 end
 local function load()
-  records,confirmed,pending,singles,starts={},{},{},{},{}
+  records,confirmed,pending,singles,characterVotes={},{},{},{},{}
+  sequence=0
   local file=io.open(path,"r")
   if not file then epoch="" return end
   epoch=file:read("*l") or ""
+  local order=0
   for line in file:lines() do
     local code,text,yes,no,stamp,tail=line:match("^([a-z]+)\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)(.*)$")
     local left=tail and tail:match("^\t([^\t]+)$")
     if code and (tail=="" and #code>=2 and #code<=20 and #text<=15 or
        left and #code<=24 and shortHan(left) and shortHan(text)) then
-      records[scope(code,left)..":"..text]={code,text,tonumber(yes),tonumber(no),tonumber(stamp),left}
+      -- The file is newest first. Keep that order for tied timestamps.
+      order=order-1
+      records[scope(code,left)..":"..text]={code,text,tonumber(yes),tonumber(no),tonumber(stamp),left,order=order}
     end
   end
   file:close()
@@ -63,6 +68,8 @@ local function remember(code,text,accepted,left,count)
   local column=accepted and 3 or 4
   row[column]=row[column]+(count or 1)
   row[5]=now
+  sequence=sequence+1
+  row.order=sequence
   records[key]=row
   index(row)
   dirty=dirty+1
@@ -115,60 +122,80 @@ function M.pair(left,code,text,manual)
     if previous then table.insert(pending,1,previous) pending[maxRecords+1]=nil end
   end
 end
--- One entry per exact syllable. No field text, time or input sequence
--- is needed, and the table is never included in records or flush().
-function M.noteSingle(code,word,manual,fromWord,opening)
-  -- Count full word starts separately, keeping only the first character
-  -- and syllable. A word, however frequent, cannot qualify on its own.
+-- Keep up to ten eligible characters per syllable in memory. A page
+-- holds at most nine. Copy on change so a replacement can undo its vote.
+local function recent(list,word)
+  if list and list[1]==word then return list end
+  local nextList={word}
+  for _,other in ipairs(list or {}) do
+    if other~=word then nextList[#nextList+1]=other end
+    if #nextList==10 then break end
+  end
+  return nextList
+end
+
+function M.noteSingle(code,word,manual,edge,opening)
   local key=code..word
-  local prior=starts[key]
+  local prior=characterVotes[key]
   local count=prior and prior.count or 0
-  if fromWord and count>=3 then return end
-  local vote={count=count+(fromWord and 1 or 0),single=not fromWord or prior and prior.single}
-  starts[key]=vote
+  local ends=prior and prior.ends or 0
+  if edge=='first' and count>=3 or edge=='last' and ends>=2 then return end
+  local vote={count=count+(edge=='first' and 1 or 0),ends=ends+(edge=='last' and 1 or 0),
+              single=not edge or prior and prior.single}
+  characterVotes[key]=vote
   local old=singles[code]
   local item=old
-  local linked=vote.single and vote.count==3
-  if not fromWord or linked then
+  local linked=edge~='last' and vote.single and vote.count==3
+  local ending=edge~='first' and vote.single and vote.ends==2
+  if not edge or linked or ending then
     item=old and {chosen=old.chosen,repeated=old.repeated,linked=old.linked,opening=old.opening,
-                  last=old.last,consecutive=old.consecutive} or {}
-    if not fromWord then
+                  last=old.last,consecutive=old.consecutive,endings=old.endings} or {}
+    if not edge then
       if item.last==word then item.consecutive=word end
       item.last=word
-      if prior and prior.single and (not item.repeated or item.repeated[1]~=word) then
-        -- Keep distinct eligible characters. Even the largest page can
-        -- contain at most nine, so ten suffice to find one missing item.
-        local repeated={word}
-        for _,other in ipairs(item.repeated or {}) do
-          if other~=word then repeated[#repeated+1]=other end
-          if #repeated==10 then break end
-        end
-        item.repeated=repeated
-      end
+      if prior and prior.single then item.repeated=recent(item.repeated,word) end
       if manual then
         item.chosen=word
         if opening then item.opening=true end
       end
     end
-    if linked then item.linked=word end
+    if linked then item.linked=recent(item.linked,word) end
+    if ending then item.endings=recent(item.endings,word) end
     singles[code]=item
   end
   return function()
-    if starts[key]~=vote then return end
-    starts[key]=prior
+    if characterVotes[key]~=vote then return end
+    characterVotes[key]=prior
     if singles[code]==item then singles[code]=old end
   end
 end
 
 local function wordStart(raw,word)
-  local vote=word and starts[raw..word]
+  local vote=word and characterVotes[raw..word]
   return vote and vote.single and vote.count==3
+end
+
+function M.missingStart(raw,starts,shown,text)
+  for i,word in ipairs(starts) do
+    if not shown[word] and wordStart(raw,word) then
+      if i>1 then
+        -- Older word starts must not displace a recent manual choice,
+        -- a repeated single or a frequently committed word start.
+        local current,item=characterVotes[raw..text],singles[raw]
+        if current and current.count==3 or item.chosen==text then return end
+        for _,used in ipairs(item.repeated or {}) do
+          if used==text then return end
+        end
+      end
+      return word
+    end
+  end
 end
 
 function M.single(env,raw)
   local item=singles[raw]
   if item and env.learn and allowed(env.engine.context) then
-    return item,wordStart(raw,item.linked) and item.linked or nil,wordStart(raw,item.chosen)
+    return item,item.linked,wordStart(raw,item.chosen)
   end
 end
 
@@ -183,7 +210,11 @@ function M.flush()
   local now=os.time()
   local sorted={}
   for _,entry in pairs(records) do sorted[#sorted+1]=entry end
-  table.sort(sorted,function(a,b)return a[5]>b[5] end)
+  -- Named fields do not enter the tab-separated array written below.
+  table.sort(sorted,function(a,b)
+    if a[5]==b[5] then return a.order>b.order end
+    return a[5]>b[5]
+  end)
   local tmp=path..".pending"
   local file=io.open(tmp,"w")
   if not file then return end
@@ -210,7 +241,7 @@ function M.flush()
 end
 function M.init(env)
   env.learn=env.engine.schema.config:get_bool("miro/remember")
-  if not env.learn then singles,starts={},{} return end
+  if not env.learn then singles,characterVotes={},{} return end
   if not epoch then load() end
   env.choices=env.engine.context.commit_notifier:connect(function(ctx)
     local option=env.offered

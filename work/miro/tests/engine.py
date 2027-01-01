@@ -38,6 +38,7 @@ if __name__=='__main__' and '--isolated' in sys.argv:
   local os={clock=function() return keyStart+tonumber(times() or '0') end}
 """
             lattice.write_text(body.replace(start,start+clock),'utf8')
+        if any(flag in sys.argv for flag in ('--mixed-sentences','--mixed-model','--rank-policy')):
             rank=lab/'lua/miro_rank.lua'
             start='function M.func(input,env)\n'
             body=rank.read_text('utf8')
@@ -1172,12 +1173,12 @@ def main():
             api.RimeSetProperty(session,b'miro_best',(request+'|'+word).encode())
             api.RimeSetProperty(session,b'miro_refresh',b'1')
             return keypress(0xffcd)[1]
+        def generation():
+            value=ct.create_string_buffer(32)
+            assert api.RimeGetProperty(session,b'test_menu',value,len(value))
+            return int(value.value)
         api.RimeSetOption(session,b'miro_neural',1)
         if '--mixed-model' in sys.argv:
-            def generation():
-                value=ct.create_string_buffer(32)
-                assert api.RimeGetProperty(session,b'test_menu',value,len(value))
-                return int(value.value)
             code,first,second='womenyqcf','我们要求出发','我们一起吃饭'
             api.RimeSetOption(session,b'miro_neural',0)
             page,request=pool(code,'')
@@ -1450,6 +1451,32 @@ def main():
         assert not pool('shi','一')[1], 'One-character context must not trigger reranking'
         assert not pool('chongzhi','密码')[1], 'Explicit topic must win'
         assert not pool('sh','我知道')[1], 'Incomplete syllable'
+        for code,left,goal in [('shi','这个','实'),('zhineng','机器人等','智能')]:
+            original,request=pool(code,left)
+            assert goal in request.split('|')[2:],(original,request)
+            pages=[keypress(0xff56)[1] for _ in range(2)]
+            assert pool(code,left)==(original,request)
+            before=generation()
+            assert refresh(request,goal)==[goal]+[w for w in original if w!=goal]
+            assert before==generation(),'A complete homophone rebuilt the whole menu'
+            assert [keypress(0xff56)[1] for _ in range(2)]==pages
+            for _ in range(2):keypress(0xff55)
+            keypress(' ')
+            assert commit()==goal
+        original,request=pool('shiyanqu','用好自贸')
+        assert '试验区' in request.split('|')[2:],(original,request)
+        before=generation()
+        assert refresh(request,'试验区')[0]=='试验区' and generation()>before
+        original,request=pool('duoshao','这车二等座')
+        assert '多烧' in request.split('|')[2:] and '多少啊' in original
+        before=generation()
+        changed=refresh(request,'多烧')
+        assert changed[0]=='多烧' and '多少啊' not in changed and generation()>before,changed
+        original,request=pool('shi','这个')
+        api.RimeSetProperty(session,b'miro_span',b'shi|0:3')
+        before=generation()
+        refresh(request,'实')
+        assert generation()>before,'An active spelling repair must rebuild the menu'
         items,request=pool('re','你知道')
         assert request.split('|')[:3]==['re','热','惹'] and 're' not in request.split('|')[1:]
         items,request=pool('ta','你知道')
