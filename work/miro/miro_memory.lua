@@ -1,5 +1,8 @@
 local M={}
 local records,epoch,dirty={},nil,0
+local pendingEpoch,initialEpoch
+local stagedHosts,activeHost={},nil
+local hostOrder={}
 local sequence=0
 local confirmed,pending,singles,characterVotes={},{},{},{}
 local maxRecords=512
@@ -23,6 +26,7 @@ local function index(row)
 end
 local function load()
   records,confirmed,pending,singles,characterVotes={},{},{},{},{}
+  pendingEpoch,initialEpoch=nil,nil
   sequence=0
   local file=io.open(path,"r")
   if not file then epoch="" return end
@@ -44,18 +48,35 @@ end
 local function allowed(ctx)
   return ctx:get_option("miro_local_context") and not ctx:get_option("ascii_mode") and not ctx:get_option("traditionalization")
 end
-local function remember(code,text,accepted,left,count)
-  if (left and #code>24 or not left and (#code>20 or #code<2)) or
-     not code:match("^[a-z]+$") or #text<3 or #text>15 then return end
-  for _,cp in utf8.codes(text) do if cp<0x4e00 or cp>0x9fff then return end end
+local function readGeneration()
   local check=io.open(path,"r")
-  local generation=""
-  if check then generation=check:read("*l") or "" check:close() end
-  if generation~=epoch then
-    dirty=0
-    load()
-    if left then return end
+  if not check then return "" end
+  local generation=check:read("*l") or ""
+  check:close()
+  return generation
+end
+local function syncGeneration()
+  local generation=readGeneration()
+  if generation==epoch then return true end
+  -- The first batch creates the epoch only after the native writer
+  -- publishes it. A delayed publication of our own batch isn't a reset.
+  if epoch=="" and pendingEpoch and generation==pendingEpoch then
+    epoch,pendingEpoch=generation,nil
+    return true
   end
+  dirty=0
+  load()
+  return false
+end
+local function validChoice(code,text,left)
+  if (left and #code>24 or not left and (#code>20 or #code<2)) or
+     not code:match("^[a-z]+$") or #text<3 or #text>15 or not utf8.len(text) then return false end
+  for _,cp in utf8.codes(text) do if cp<0x4e00 or cp>0x9fff then return false end end
+  return true
+end
+local function remember(code,text,accepted,left,count)
+  if not validChoice(code,text,left) then return end
+  if not syncGeneration() and left then return end
   local now=os.time()
   local key=scope(code,left)..":"..text
   local row=not count and records[key] or {code,text,0,0,now,left}
@@ -170,6 +191,138 @@ function M.noteSingle(code,word,manual,edge,opening)
   end
 end
 
+-- A TSF host may reject a Rime commit. Defer learning until the native
+-- service acknowledges an actual, same-scope document edit. Direct engine
+-- tests and non-acknowledging clients retain their original immediate path.
+local function dropScope(scopeId)
+  stagedHosts[scopeId]=nil
+  for i=#hostOrder,1,-1 do
+    if hostOrder[i]==scopeId then table.remove(hostOrder,i) end
+  end
+end
+local function hostScope(ctx)
+  local id=ctx:get_property("miro_host_scope")
+  return id and id:match("^%d+$") and id or nil
+end
+function M.withHostCommit(ctx,fn)
+  local before=activeHost
+  activeHost=nil
+  if ctx:get_option("miro_host_commit") then
+    local scopeId=hostScope(ctx)
+    local id=ctx:get_property("miro_host_commit_id")
+    activeHost=scopeId and id and id:match("^%d+$") and allowed(ctx) and {scope=scopeId,id=id} or {drop=true}
+  end
+  local host=activeHost
+  local result=table.pack(pcall(fn))
+  activeHost=before
+  if not result[1] then
+    if host and host.scope then dropScope(host.scope) end
+    error(result[2],0)
+  end
+  return table.unpack(result,2,result.n)
+end
+local function stageHost(fn)
+  local host=activeHost
+  if not host or host.drop then return end
+  local scopeQueue=stagedHosts[host.scope]
+  if not scopeQueue then
+    if #hostOrder>=64 then dropScope(hostOrder[1]) end
+    scopeQueue={order={},items={}}
+    stagedHosts[host.scope]=scopeQueue
+    hostOrder[#hostOrder+1]=host.scope
+  end
+  local batch=scopeQueue.items[host.id]
+  if not batch then
+    if #scopeQueue.order>=16 then
+      scopeQueue.items[table.remove(scopeQueue.order,1)]=nil
+    end
+    batch={actions={},generation=readGeneration()}
+    scopeQueue.items[host.id]=batch
+    scopeQueue.order[#scopeQueue.order+1]=host.id
+  end
+  if batch.dropped then return end
+  if #batch.actions>=64 then
+    batch.actions={}
+    batch.dropped=true
+    return
+  end
+  local action={run=fn}
+  batch.actions[#batch.actions+1]=action
+  return action
+end
+-- Used by other input components for transient learning as well as
+-- persistent votes. Returns true even on a fail-closed/dropped host batch:
+-- the caller must not execute a rejected or unacknowledged edit immediately.
+function M.hostDefer(fn)
+  if not activeHost then return false end
+  stageHost(fn)
+  return true
+end
+local function deferredUndo(action)
+  if not action then return end
+  return function()
+    local function undo()
+      if action.undo then
+        local fn=action.undo
+        action.undo=nil
+        fn()
+      else action.cancelled=true end
+    end
+    -- Retyping/replacing the prior choice is itself a host edit. Do not
+    -- undo a confirmed preference until that replacement is acknowledged.
+    if activeHost then stageHost(undo) else undo() end
+  end
+end
+function M.hostSignal(ctx,name)
+  local scopeId=hostScope(ctx)
+  if not scopeId then return end
+  if not ctx:get_option("miro_host_commit") or not allowed(ctx) then
+    dropScope(scopeId)
+    return
+  end
+  if name~="miro_host_ack" then return end
+  local id=ctx:get_property("miro_host_commit_result")
+  local queue=stagedHosts[scopeId]
+  if not queue or not id or not queue.items[id] then return end
+  local batch=queue.items[id]
+  queue.items[id]=nil
+  for i,queued in ipairs(queue.order) do if queued==id then table.remove(queue.order,i) break end end
+  if #queue.order==0 then dropScope(scopeId) end
+  if batch.dropped then return end
+  local current=readGeneration()
+  if current~=batch.generation and not (batch.generation=="" and current==initialEpoch) then
+    -- A forget/clear operation changed the authoritative generation while
+    -- the host edit was outstanding. It must not resurrect old learning.
+    syncGeneration()
+    return
+  end
+  local before=activeHost
+  activeHost=nil
+  for _,action in ipairs(batch.actions) do
+    if not action.cancelled then
+      local ok,result=pcall(action.run)
+      if not ok then break end
+      if type(result)=="function" then action.undo=result end
+    end
+  end
+  activeHost=before
+end
+local immediatePair,immediateSingle=M.pair,M.noteSingle
+function M.remember(code,text,accepted,left,count)
+  if not activeHost then return remember(code,text,accepted,left,count) end
+  if not validChoice(code,text,left) then return end
+  return stageHost(function() remember(code,text,accepted,left,count) end) and true or nil
+end
+function M.pair(left,code,text,manual)
+  if not activeHost then return immediatePair(left,code,text,manual) end
+  if not shortHan(left) or not shortHan(text) then return end
+  return deferredUndo(stageHost(function() return immediatePair(left,code,text,manual) end))
+end
+function M.noteSingle(code,word,manual,edge,opening)
+  if not activeHost then return immediateSingle(code,word,manual,edge,opening) end
+  return deferredUndo(stageHost(function() return immediateSingle(code,word,manual,edge,opening) end))
+end
+
 local function wordStart(raw,word)
   local vote=word and characterVotes[raw..word]
   return vote and vote.single and vote.count==3
@@ -201,12 +354,7 @@ end
 
 function M.flush()
   if dirty==0 then return end
-  local current=io.open(path,"r")
-  if current then
-    local generation=current:read("*l") or ""
-    current:close()
-    if generation~=epoch then dirty=0 load() return end
-  end
+  if not syncGeneration() then return end
   local now=os.time()
   local sorted={}
   for _,entry in pairs(records) do sorted[#sorted+1]=entry end
@@ -215,28 +363,43 @@ function M.flush()
     if a[5]==b[5] then return a.order>b.order end
     return a[5]>b[5]
   end)
-  local tmp=path..".pending"
+  local tmp=path..".writing"
   local file=io.open(tmp,"w")
   if not file then return end
-  if epoch=="" then epoch=tostring(now) end
-  file:write(epoch,"\n")
+  local header=epoch
+  if header=="" then
+    pendingEpoch=pendingEpoch or tostring(now)
+    initialEpoch=pendingEpoch
+    header=pendingEpoch
+  end
+  local written=file:write(header,"\n")
   for idx,entry in ipairs(sorted) do
-    if idx<=maxRecords and now-entry[5]<15552000 then file:write(table.concat(entry,"\t"),"\n")
+    if idx<=maxRecords and now-entry[5]<15552000 then
+      if not file:write(table.concat(entry,"\t"),"\n") then written=nil end
     else
       local code=scope(entry[1],entry[6])
       records[code..":"..entry[2]]=nil
       if confirmed[code] then confirmed[code][entry[2]]=nil end
     end
   end
-  if not file:close() then return end
-  if os.getenv("MIRO_NATIVE_STATS")=="1" then dirty=0 return end
+  local closed=file:close()
+  if not written or not closed or not syncGeneration() then os.remove(tmp) return end
+  if os.getenv("MIRO_NATIVE_STATS")=="1" then
+    -- Native publication sees only closed, complete batches. Windows
+    -- rename may refuse an existing pending file: keep dirty and let the
+    -- native service consume that prior batch before retrying.
+    if not os.rename(tmp,path..".pending") then os.remove(tmp) return end
+    dirty=0
+    return
+  end
   if not os.rename(tmp,path) then
     local old=path..".previous"
     os.remove(old)
-    if not os.rename(path,old) then return end
-    if not os.rename(tmp,path) then os.rename(old,path) return end
+    if not os.rename(path,old) then os.remove(tmp) return end
+    if not os.rename(tmp,path) then os.rename(old,path) os.remove(tmp) return end
     os.remove(old)
   end
+  epoch,pendingEpoch=header,nil
   dirty=0
 end
 function M.init(env)
@@ -244,6 +407,7 @@ function M.init(env)
   if not env.learn then singles,characterVotes={},{} return end
   if not epoch then load() end
   env.choices=env.engine.context.commit_notifier:connect(function(ctx)
+    M.withHostCommit(ctx,function()
     local option=env.offered
     env.offered=nil
     if not allowed(ctx) or ctx:get_property("miro_locked")~="" or ctx:get_property("miro_edit")~="" then return end
@@ -255,14 +419,16 @@ function M.init(env)
     local counted
     if option and ctx.input==option.code and (chosen==option.text or chosen==option.original) then
       local accepted=chosen==option.text
-      counted=remember(option.code,option.text,accepted) and accepted
+      counted=M.remember(option.code,option.text,accepted) and accepted
     elseif #ctx.input<=20 then
-      counted=remember(ctx.input,chosen,true)
+      counted=M.remember(ctx.input,chosen,true)
     end
     -- Only the most recent manual choice can be neutralised by a verified
     -- immediate replacement. Never undo a rejection or an older preference.
     ctx:set_property('miro_counted',counted and '1' or '')
+    end)
   end)
+  env.hostSignal=env.engine.context.option_update_notifier:connect(M.hostSignal)
 end
 function M.preference(env,code,left)
   local group=confirmed[scope(code,left)]
@@ -291,6 +457,9 @@ function M.adjust(env,raw,text,original,slot)
 end
 function M.fini(env)
   if env.choices then env.choices:disconnect() end
+  if env.hostSignal then env.hostSignal:disconnect() end
+  local scopeId=hostScope(env.engine.context)
+  if scopeId then dropScope(scopeId) end
   M.flush()
 end
 return M

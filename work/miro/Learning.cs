@@ -44,20 +44,96 @@ public sealed partial class Manager {
     }
     // The native host takes the same exclusive handle only while publishing
     // a pending generation. Never hold it across a deployment.
-    FileStream ChoicesLock(){
-        try{return new FileStream(Safe(ChoiceFile+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+    FileStream ChoicesLock()=>ChoicesLockAt(Safe(ChoiceFile));
+    static FileStream ChoicesLockAt(string choices){
+        try{return new FileStream(choices+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
         catch(IOException ex){throw new InvalidOperationException("正在保存学习记录，请稍后刷新再操作。",ex);}
+    }
+    // Deny concurrent writers while inspecting or moving a completed file.
+    // Delete sharing allows an atomic rename while this same handle is held.
+    static FileStream OpenChoiceSnapshot(string path){
+        if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException("学习记录包含链接，已保留原文件。");
+        return new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+    }
+    static string? ChoiceSnapshot(FileStream file){
+        if(file.Length>131072)return null;
+        using var reader=new StreamReader(file,new UTF8Encoding(false,true),true,4096,true);
+        try{return reader.ReadToEnd();}
+        catch(DecoderFallbackException){return null;}
+    }
+    static string? ChoiceGeneration(string? data){
+        if(data==null)return null;
+        using var reader=new StringReader(data);
+        var first=reader.ReadLine();
+        return first is {Length:>0 and <=128}&&!first.Contains('\t')?first:null;
+    }
+    static bool CompleteChoices(string? data){
+        if(ChoiceGeneration(data)==null||!data!.EndsWith('\n'))return false;
+        using var reader=new StringReader(data);
+        reader.ReadLine();
+        int rows=0;
+        var seen=new HashSet<(string,string,string?)>();
+        while(reader.ReadLine() is string line){
+            var row=ParseChoice(line);
+            if(row==null||++rows>512||!seen.Add((row.code,row.text,row.left)))return false;
+        }
+        return true;
+    }
+    static bool IsChoiceRecoveryName(string name)=>Regex.IsMatch(name,@"\Amiro_choices\.stats\.recovery-[a-fA-F0-9]{32}\z");
+    static void QuarantineChoices(string path,string pending)=>
+        File.Move(pending,path+".recovery-"+Guid.NewGuid().ToString("N"),false);
+    // Called only after the input services have stopped. A matching complete
+    // batch is the newest committed generation; stale generations were
+    // invalidated by a settings operation and must never be republished.
+    static void ReconcileChoicesForMigration(string directory){
+        var path=Path.Combine(directory,ChoiceFile);
+        var pending=path+".pending";
+        var previous=path+".previous";
+        if(!File.Exists(pending)&&!File.Exists(previous))return;
+        using var held=ChoicesLockAt(path);
+        if(!File.Exists(path)&&File.Exists(previous)){
+            using var oldFile=OpenChoiceSnapshot(previous);
+            var old=ChoiceSnapshot(oldFile);
+            if(ChoiceGeneration(old)!=null)ReplaceStaged(previous,path);
+            else QuarantineChoices(path,previous);
+        }
+        if(!File.Exists(pending))return;
+        using var newFile=OpenChoiceSnapshot(pending);
+        var batch=ChoiceSnapshot(newFile);
+        var generation=ChoiceGeneration(batch);
+        // Never replace an existing unreadable/unknown generation.
+        string? currentGeneration=null;
+        bool hasCurrent=File.Exists(path);
+        if(hasCurrent){
+            using var current=OpenChoiceSnapshot(path);
+            currentGeneration=ChoiceGeneration(ChoiceSnapshot(current));
+        }
+        if(hasCurrent&&generation!=null&&currentGeneration!=null&&generation!=currentGeneration){
+            File.Delete(pending);return;
+        }
+        if(!CompleteChoices(batch)||(hasCurrent&&currentGeneration==null)){
+            // Keep the original bytes for recovery but don't repeatedly abort
+            // migration on an incomplete or damaged batch.
+            QuarantineChoices(path,pending);return;
+        }
+        ReplaceStaged(pending,path);
     }
     void RemoveChoices(string version,string? code,string? text,string? left=null){
         using var held=ChoicesLock();
         var data=ReadChoices();
         if(version!=Revision(data))throw new InvalidOperationException("记录有更新，请刷新后再操作。");
-        var pending=Safe(ChoiceFile+".pending");
-        if(code!=null&&File.Exists(pending)){
-            using var current=new StringReader(data);
-            var generation=current.ReadLine();
-            if(generation!=null&&File.ReadLines(pending).FirstOrDefault()==generation)
+        var path=Safe(ChoiceFile);
+        var pending=path+".pending";
+        using var pendingFile=File.Exists(pending)?OpenChoiceSnapshot(pending):null;
+        if(code!=null&&pendingFile!=null){
+            var batch=ChoiceSnapshot(pendingFile);
+            var generation=ChoiceGeneration(data);
+            var incoming=ChoiceGeneration(batch);
+            if(generation!=null&&generation==incoming)
                 throw new InvalidOperationException("正在保存新的选择，请稍后刷新再操作。");
+            if(generation!=null&&incoming!=null&&generation!=incoming)File.Delete(pending);
+            else QuarantineChoices(path,pending);
         }
         var output=new StringBuilder(Guid.NewGuid().ToString("N")).Append('\n');
         if(code!=null){
@@ -73,9 +149,15 @@ public sealed partial class Manager {
         }
         if(ReadChoices()!=data)throw new InvalidOperationException("记录有更新，请刷新后再操作。");
         Progress("更新学习记录","正在重新加载输入法。",null,false);
-        Put(Safe(ChoiceFile),output.ToString());
-        File.Delete(Safe(ChoiceFile+".previous"));
-        if(code==null)File.Delete(pending);
+        Put(path,output.ToString());
+        File.Delete(path+".previous");
+        if(code==null){
+            // A writer may have started a fresh batch since the initial
+            // check; the new generation invalidates it even if still open.
+            try{File.Delete(pending);}catch(IOException){}
+            foreach(var file in Directory.EnumerateFiles(Root,ChoiceFile+".recovery-*"))
+                if(IsChoiceRecoveryName(Path.GetFileName(file))&&!File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))File.Delete(file);
+        }
     }
     internal string ForgetChoices(string version,string? code,string? text,string? left=null){
         RemoveChoices(version,code,text,left);

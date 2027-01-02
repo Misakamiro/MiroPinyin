@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -13,7 +15,7 @@ public sealed partial class Manager {
     string Journal=>Path.Combine(Home,"activation.json");
     string ParentDir=>Path.GetDirectoryName(Root)!;
     string Staging(string id)=>Path.Combine(ParentDir,"Miro-Test-"+Guid.ParseExact(id,"N").ToString("N"));
-    record Activation(string Id,string Target,string Previous,bool HadData,bool HadOptions,bool Committed=false,Legacy? LegacyBefore=null);
+    record Activation(string Id,string Target,string Previous,bool HadData,bool HadOptions,bool Committed=false,Legacy? LegacyBefore=null,bool WasIndependent=false);
     void Record(Activation phase)=>Put(Journal,JsonSerializer.Serialize(phase));
     Activation ReadPhase()=>JsonSerializer.Deserialize<Activation>(File.ReadAllText(Journal))!;
     string PendingHint(){
@@ -40,7 +42,7 @@ public sealed partial class Manager {
                 if(top){
                     bool learned=f is DirectoryInfo
                         ? f.Name.EndsWith(".userdb",StringComparison.OrdinalIgnoreCase)
-                        : f.Name.ToLowerInvariant() is "miro_choices.stats" or "miro_words.tsv" or "user.yaml";
+                        : f.Name.ToLowerInvariant() is "miro_choices.stats" or "miro_words.tsv" or "user.yaml"||IsChoiceRecoveryName(f.Name);
                     if(learned!=learning)continue;
                 }
                 if(f is DirectoryInfo sub){
@@ -52,14 +54,14 @@ public sealed partial class Manager {
                 }
                 var file=(FileInfo)f;
                 if(file.Name is "LOCK" or "LOG" or "LOG.old" or "miro_choices.stats.lock" or "installation.yaml" or Lexicon)continue;
-                if(top && !file.Name.Equals("miro_choices.stats",StringComparison.OrdinalIgnoreCase) && file.Name!=Model &&
+                if(top && !file.Name.Equals("miro_choices.stats",StringComparison.OrdinalIgnoreCase) && !IsChoiceRecoveryName(file.Name) && file.Name!=Model &&
                    file.Extension.ToLowerInvariant() is not (".yaml" or ".txt" or ".tsv" or ".lua" or ".json" or ".db" or ".gram"))continue;
                 if(file.Attributes.HasFlag(FileAttributes.ReparsePoint))throw new IOException("用户文件包含链接，已中止迁移。");
                 var name=Path.GetRelativePath(source,file.FullName);
                 entries.Add(name,(file.Length,file.LastWriteTimeUtc.Ticks));
             }
         }
-        if(learning&&File.Exists(Path.Combine(source,"miro_choices.stats.pending")))throw new IOException("正在保存学习记录，请稍后重试。");
+        if(learning)ReconcileChoicesForMigration(source);
         Visit(new DirectoryInfo(source),true);
         return entries;
     }
@@ -76,13 +78,100 @@ public sealed partial class Manager {
         }
     }
 
+    internal bool? LegacySmartDefault(){
+        if(Testing||Installed)return null;
+        try{
+            if(Directory.Exists(Root)&&Directory.EnumerateFileSystemEntries(Root).Any())return null;
+            var options=Path.Combine(LegacyHome,"options.json");
+            return File.Exists(options)?JsonSerializer.Deserialize<Options>(File.ReadAllText(options))?.Smart:null;
+        }catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or JsonException){return null;}
+    }
+
+    // Older builds removed options.json after restoring original.zip. Only
+    // recognize that state when the independent runtime and the exact managed
+    // snapshot still agree. Unknown user data continues to block migration.
+    string? ReadUnmanagedOptions(){
+        if(Installed||!Ready||!Directory.Exists(Root))return null;
+        var archive=Path.Combine(Home,"original.zip");
+        if(!File.Exists(archive))return null;
+        try{
+            using var zip=ZipFile.OpenRead(archive);
+            var state=zip.GetEntry("_state.json");
+            if(state==null)return null;
+            using var reader=new StreamReader(state.Open());
+            var text=reader.ReadToEnd();
+            if(JsonSerializer.Deserialize<Options>(text)==null)return null;
+            if(zip.GetEntry("default.custom.yaml")==null)return null;
+            foreach(var name in new[]{"default.custom.yaml","weasel.custom.yaml","rime_ice.custom.yaml","rime_ice.dict.yaml",Catalog,PinsFile,Table+".dict.yaml"}){
+                var entry=zip.GetEntry(name);
+                var path=Safe(name);
+                if(entry==null){
+                    if(File.Exists(path))return null;
+                    continue;
+                }
+                if(!File.Exists(path)||File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))return null;
+                using var stream=entry.Open();
+                if(!string.Equals(Convert.ToHexString(SHA256.HashData(stream)),Hash(path),StringComparison.OrdinalIgnoreCase))return null;
+            }
+            return text;
+        }catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException){return null;}
+    }
+
+    internal static void VerifyUnmanagedRecovery(){
+        var dir=Directory.CreateTempSubdirectory("Miro-Test-reset-");
+        try{
+            var fixture=new Manager(dir.FullName);
+            Directory.CreateDirectory(fixture.Bin);
+            Directory.CreateDirectory(fixture.Root);
+            Directory.CreateDirectory(fixture.Home);
+            // Only readiness markers, not executables: no launch occurs.
+            File.WriteAllText(fixture.Deployer,"fixture");
+            File.WriteAllText(fixture.Core,"fixture");
+            const string config="patch: {}";
+            File.WriteAllText(fixture.Safe("default.custom.yaml"),config);
+            using(var zip=ZipFile.Open(Path.Combine(fixture.Home,"original.zip"),ZipArchiveMode.Create)){
+                void Entry(string name,string text){
+                    using var writer=new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(text);
+                }
+                Entry("_state.json",JsonSerializer.Serialize(new Options{Smart=false,Count=8}));
+                Entry("default.custom.yaml",config);
+            }
+            var recovered=fixture.ReadUnmanagedOptions();
+            if(recovered==null||JsonSerializer.Deserialize<Options>(recovered)?.Count!=8||fixture.Installed)
+                throw new InvalidDataException("Recognized reset configuration was not recovered safely.");
+            File.WriteAllText(fixture.Safe("default.custom.yaml"),"patch: {custom: true}");
+            if(fixture.ReadUnmanagedOptions()!=null)
+                throw new InvalidDataException("Unrelated or modified data was mistaken for a reset configuration.");
+        }finally{dir.Delete(true);}
+    }
+
+    static Options MigrationOptions(Options initial,Options? previous,bool? smartOverride){
+        var options=previous??initial;
+        if(smartOverride.HasValue)options.Smart=smartOverride.Value;
+        return options;
+    }
+    internal static void VerifyMigrationOptions(){
+        var chosen=new Options{Smart=false};
+        var previous=new Options{Smart=true,Count=9,Font=17};
+        var preserved=MigrationOptions(chosen,previous,null);
+        if(!preserved.Smart||preserved.Count!=9||preserved.Font!=17)
+            throw new InvalidDataException("Unchanged migration options were not preserved.");
+        var lightweight=MigrationOptions(chosen,previous,false);
+        if(lightweight.Smart||lightweight.Count!=9||lightweight.Font!=17)
+            throw new InvalidDataException("Explicit lightweight migration lost the user's other settings.");
+        if(!MigrationOptions(new Options{Smart=true},null,null).Smart)
+            throw new InvalidDataException("Fresh installation options were not preserved.");
+    }
+
     async Task<Manager> PrepareInput(string stage,string source,string optionsFile,Options initial,
-                                     Dictionary<string,(long,long)> snapshot){
-        var next=new Manager(stage){Progress=Progress,Cancel=Cancel};
+                                     Dictionary<string,(long,long)> snapshot,bool? smartOverride=null,string? recoveredOptions=null){
+        var next=new Manager(stage){Progress=Progress,Cancel=Cancel,ModelCacheHome=ModelCacheHome};
         Directory.CreateDirectory(next.Home);
         CopyInput(source,next.Root,snapshot.Keys);
         if(File.Exists(optionsFile))File.Copy(optionsFile,next.State);
-        Options opt=next.Installed?next.Load():initial;
+        else if(recoveredOptions!=null)Put(next.State,recoveredOptions);
+        Options opt=MigrationOptions(initial,next.Installed?next.Load():null,smartOverride);
         if(next.Installed&&opt.Import&&!File.Exists(next.Safe("cn_dicts/miro_microsoft.dict.yaml")))
             throw new InvalidDataException("原来的微软迁移词表缺失，已保留原配置。");
         if(!opt.Ice&&!File.Exists(next.Safe("default.custom.yaml")))
@@ -109,7 +198,7 @@ public sealed partial class Manager {
         }
         if(!SameFiles(closed,Inventory(source,learning:true)))
             throw new IOException("复制期间学习记录发生变化，已暂停更新。");
-        foreach(var file in new[]{"miro_choices.stats","miro_words.tsv"}){
+        foreach(var file in closed.Keys.Where(file=>file is "miro_choices.stats" or "miro_words.tsv"||IsChoiceRecoveryName(file))){
             if(closed.ContainsKey(file)&&Hash(Path.Combine(source,file))!=Hash(next.Safe(file)))
                 throw new IOException("迁移前后学习记录不一致，已保留原数据。");
         }
@@ -166,31 +255,50 @@ public sealed partial class Manager {
         if(!File.Exists(Journal))return;
         var phase=ReadPhase();
         if(phase.Committed){
-            if(!Testing){Detect();if(Ready)StartCore(Bin);}
+            if(!Testing){
+                Detect();
+                var registration=ReadRegistration();
+                var active=registration.X64.Active;
+                if(!Ready||active==""||registration.Registering!=null||!RegistrationMatches(registration,active))
+                    throw new IOException("Windows 输入组件尚未恢复一致，已保留恢复记录。");
+                StartCore(Bin);
+            }
             CompleteActivation(phase);
+            if(!Testing)CleanupModelCache();
             if(!Testing&&Ready){
                 try{RetrySchedule();}catch(Exception e){Note("启动或更新任务待修复。"+e.Message);}
             }
             return;
         }
         if(!Testing){
-            if(phase.LegacyBefore!=null)ResumeLegacy(phase.LegacyBefore);
             EnsureIdle();
             Detect();
-            if(Bin!=""&&Path.GetFileName(Bin)==phase.Target){
+            var registration=ReadRegistration();
+            var recovery=AssessRegistration(registration,phase.Target,phase.Previous);
+            if(recovery==RegistrationRecovery.Conflict)
+                throw new IOException("安装版本或组件注册状态已变化，已保留恢复数据。");
+            if(phase.LegacyBefore!=null)ResumeLegacy(phase.LegacyBefore);
+            if(Bin!=""&&EqualRegistration(Path.GetFileName(Bin),phase.Target)){
                 StopCore(Bin);
-                if(phase.Target!=phase.Previous){
-                    if(phase.Target!=RuntimeId)throw new IOException("请使用上次安装的程序恢复组件。");
-                    if(phase.Previous==""&&Ready)Exec(Deployer,"/disable-miro");
-                    Elevate("--revert-runtime");
-                }
-            }else if(Bin!=""&&Path.GetFileName(Bin)!=phase.Previous)
-                throw new IOException("安装版本已变化，已保留恢复数据。");
+                if(phase.Previous==""&&Ready)Exec(Deployer,"/disable-miro");
+            }
+            if(recovery==RegistrationRecovery.Rollback){
+                // x86 clients can have started the target service before the
+                // 64-bit Active pointer is written. Stop that exact runtime too.
+                if(!EqualRegistration(Path.GetFileName(Bin),phase.Target))StopCore(DirectoryFor(phase.Target));
+                // The elevated helper revalidates these ids against HKLM while
+                // holding its machine-wide registration mutex. This also
+                // repairs an x86-only update when Active still names the old build.
+                Elevate("--revert-runtime "+phase.Target+" "+(phase.Previous==""?"-":phase.Previous));
+            }
+            var restored=ReadRegistration();
+            if(restored.Registering!=null||!RegistrationMatches(restored,phase.Previous))
+                throw new IOException("Windows 输入组件恢复未完成，已保留恢复数据。");
         }
         RestoreInput(phase);
         if(!Testing){
             Detect();
-            if(phase.Previous!=""&&Ready&&phase.HadOptions)StartCore(Bin);
+            if(phase.Previous!=""&&Ready&&(phase.HadOptions||phase.WasIndependent))StartCore(Bin);
         }
         File.Delete(Journal);
     }
@@ -219,12 +327,13 @@ public sealed partial class Manager {
         }
     }
 
-    internal async Task<string> Install(Options initial){
+    internal async Task<string> Install(Options initial,bool? smartOverride=null){
         if(Testing)throw new InvalidOperationException("测试环境不能更改系统注册。");
         RecoverActivation();
         EnsureIdle();
         Detect();
-        var first=!Installed;
+        var recoveredOptions=ReadUnmanagedOptions();
+        var first=!Installed&&recoveredOptions==null;
         if(!first&&!Directory.Exists(Root))throw new IOException("独立版用户目录缺失，请先恢复原数据。");
         var source=first?LegacyData:Root;
         var optionsFile=first?Path.Combine(LegacyHome,"options.json"):State;
@@ -238,13 +347,13 @@ public sealed partial class Manager {
         if(Ready&&ParseVersion(Path.GetFileName(Bin).Split('-')[0])>ParseVersion(VersionText))
             throw new IOException("已安装的版本较新，请打开已安装的 Miro 拼音。");
 
-        var phase=new Activation(Guid.NewGuid().ToString("N"),RuntimeId,Path.GetFileName(Bin),Directory.Exists(Root),Installed);
+        var phase=new Activation(Guid.NewGuid().ToString("N"),RuntimeId,Path.GetFileName(Bin),Directory.Exists(Root),Installed,WasIndependent:!first);
         var stage=Staging(phase.Id);
         Directory.CreateDirectory(stage);
         Progress("准备独立输入法","校验引擎、个人词库与配置",null,false);
         try{
             var before=Inventory(source);
-            var next=await PrepareInput(stage,source,optionsFile,initial,before);
+            var next=await PrepareInput(stage,source,optionsFile,initial,before,first||recoveredOptions!=null?smartOverride:null,recoveredOptions);
             ExtractRuntime(next.Bin);
             Progress("验证输入方案","正在检查词典、候选和上屏",null,false);
             CheckStagedInput(next);
@@ -253,12 +362,14 @@ public sealed partial class Manager {
             Directory.CreateDirectory(Home);
             Record(phase);
             string priorBin=Bin;
-            if(phase.Previous!=RuntimeId){
+            var registration=ReadRegistration();
+            if(phase.Previous!=RuntimeId||registration.Registering!=null||!RegistrationMatches(registration,RuntimeId)){
                 Progress("注册 Miro 拼音","请查看 Windows 权限提示",null,false);
                 Elevate("--register-runtime");
             }
             Detect();
-            if(!Enhanced||Path.GetFileName(Bin)!=RuntimeId)
+            var activeRegistration=ReadRegistration();
+            if(!Enhanced||Path.GetFileName(Bin)!=RuntimeId||activeRegistration.Registering!=null||!RegistrationMatches(activeRegistration,RuntimeId))
                 throw new IOException("Windows 未能启用独立输入法。");
             // The TSF reconnect path checks this same mutex before it can
             // relaunch MiroServer. Hold it until the new server is ready.
@@ -298,6 +409,7 @@ public sealed partial class Manager {
                 }
             }
         }
+        CleanupModelCache();
         string message=first?"Miro 拼音已安装并启用。使用 Win + 空格切换到 Miro 拼音。":"Miro 拼音已更新，已保留原有设置、词库和学习记录。";
         try{
             string original=Path.Combine(Home,"original.zip");

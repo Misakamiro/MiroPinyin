@@ -26,6 +26,22 @@ public sealed partial class Manager {
         Check(csv.info.Count==3&&csv.skipped==1&&csv.duplicates==1&&csv.sample[0].weight==800,"CSV duplicate and invalid");
         var rime=Read("terms.dict.yaml","---\nname: demo\nimport_tables: [ignored]\n...\n飞岚星站\tfei lan xing zhan\t300\n汇源\thui yuan\t50\n");
         Check(rime.info.Count==2,"Rime body only");
+        var block=Read("columns-block.dict.yaml","--- # metadata\nname: demo\ncolumns:\n  - text\n  - code # pinyin\n  - 'weight'\n... # words\n灰原\thui yuan\t123\n");
+        var inline=Read("columns-inline.dict.yaml","---\nname: demo\ncolumns: [text, code, weight]\n...\n灰原\thui yuan\t123\n");
+        Check(block.sample.Single()==new Term("灰原","hui yuan",123)&&block.info.Id==inline.info.Id,"Rime block and inline columns");
+        manager.DiscardDictionary(block.info.Id);
+        foreach(var header in new[]{
+            "columns:\n - code\n - text\n - weight",
+            "columns: [text, code, stem]",
+            "columns: [text, code\n",
+            "columns: [text, code]\ncolumns: [text, code]",
+            "x: &columns [text, code, weight]\ncolumns: *columns"}){
+            try{Read("invalid-columns.dict.yaml","---\n"+header+"\n...\n灰原\thui yuan\t123\n");throw new Exception("Invalid Rime metadata accepted");}
+            catch(InvalidDataException){}
+        }
+        try{Read("unterminated.dict.yaml","---\ncolumns: [text, code, weight]\n");throw new Exception("Unterminated Rime metadata accepted");}
+        catch(InvalidDataException){}
+
         var tsv=Read("readings.tsv","行\txing\t100\n行\thang\t80\n");
         Check(tsv.info.Count==2,"distinct pronunciations");
         var scel=Path.Combine(dir,"sample.scel");
@@ -74,6 +90,6 @@ public sealed partial class Manager {
         manager.Restore(active);
         Check(Contents(PinsFile).Contains("灰原\thuiyuan")&&manager.Load().Dictionaries.Count==2,"restore active");
         File.WriteAllText("import-lab.txt",manager.Root);
-        File.AppendAllText("check.log","PASS imports: TXT, CSV, TSV, Rime, SCEL, XLSX, priorities, pins, reopen, isolation, disable, remove, restore\n");
+        File.AppendAllText("check.log","PASS imports: TXT, CSV, TSV, Rime inline/block columns and invalid metadata, SCEL, XLSX, priorities, pins, reopen, isolation, disable, remove, restore\n");
     }
 }

@@ -5,6 +5,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using ExcelDataReader;
 using Microsoft.VisualBasic.FileIO;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
+using YamlDotNet.RepresentationModel;
 
 namespace Miro;
 
@@ -103,20 +106,23 @@ public sealed partial class Manager {
             yield break;
         }
         using var input=new StringReader(data);
-        bool header=false;
-        while(input.ReadLine() is string line){
-            line=line.Trim();
-            if(line.Length==0||line.StartsWith('#'))continue;
-            if(line=="---"){header=true;continue;}
-            if(line=="..."){header=false;continue;}
-            if(header){
-                if(line.StartsWith("columns:",StringComparison.Ordinal)){
-                    var cols=line[8..].Trim().Trim('[',']').Split(',',StringSplitOptions.TrimEntries);
-                    if(cols.Length==0||cols[0]!="text"||cols.Length>1&&cols[1]!="code")
-                        throw new InvalidDataException("请将 Rime 词条按 text、code、weight 顺序排列。");
-                }
-                continue;
+        StringBuilder? header=null;
+        while(input.ReadLine() is string raw){
+            var line=raw.Trim();
+            // Preserve the YAML indentation and comments in the metadata document.
+            if(raw.StartsWith("---",StringComparison.Ordinal)&&Regex.IsMatch(line,@"^---(?:\s+#.*)?$")){
+                if(header!=null)throw new InvalidDataException("Rime 词典缺少正文分隔符 ...。");
+                header=new StringBuilder();continue;
             }
+            if(raw.StartsWith("...",StringComparison.Ordinal)&&Regex.IsMatch(line,@"^\.\.\.(?:\s+#.*)?$")){
+                if(header!=null)ValidateRimeHeader(header.ToString());
+                header=null;continue;
+            }
+            if(header!=null){
+                if(header.Length+raw.Length+1>256*1024)throw new InvalidDataException("Rime 词典表头过大。");
+                header.AppendLine(raw);continue;
+            }
+            if(line.Length==0||line.StartsWith('#'))continue;
             if(line.Contains('\t')||line.Contains(',')){
                 yield return line.Split(line.Contains('\t')?'\t':',',StringSplitOptions.TrimEntries);
             }else{
@@ -126,7 +132,38 @@ public sealed partial class Manager {
                 yield return [fields[0],string.Join(" ",fields,1,last-1),weight];
             }
         }
-        if(header)throw new InvalidDataException("Rime 词典缺少正文分隔符 ...。");
+        if(header!=null)throw new InvalidDataException("Rime 词典缺少正文分隔符 ...。");
+    }
+
+    static void ValidateRimeHeader(string header){
+        if(string.IsNullOrWhiteSpace(header))return;
+        try{
+            // Preflight before constructing a representation tree: never resolve
+            // aliases, and bound event count and nesting for untrusted metadata.
+            var parser=new Parser(new StringReader(header));
+            int depth=0,remaining=20000;
+            while(parser.MoveNext()){
+                var node=parser.Current;
+                if(--remaining<0||node is AnchorAlias||node is NodeEvent value&&!value.Anchor.IsEmpty)
+                    throw new InvalidDataException("Rime 词典表头包含复杂引用。");
+                if((node is MappingStart or SequenceStart)&&++depth>60)
+                    throw new InvalidDataException("Rime 词典表头嵌套过深。");
+                if(node is MappingEnd or SequenceEnd)--depth;
+            }
+            var yaml=new YamlStream();
+            yaml.Load(new StringReader(header));
+            if(yaml.Documents.Count==0)return;
+            if(yaml.Documents.Count!=1||yaml.Documents[0].RootNode is not YamlMappingNode map)
+                throw new InvalidDataException("Rime 词典表头必须是一个映射。");
+            var found=map.Children.Where(pair=>pair.Key is YamlScalarNode {Value:"columns"}).ToArray();
+            if(found.Length==0)return;
+            if(found.Length!=1||found[0].Value is not YamlSequenceNode sequence||sequence.Children.Count==0||
+               sequence.Children.Any(node=>node is not YamlScalarNode scalar||string.IsNullOrEmpty(scalar.Value)))
+                throw new InvalidDataException("Rime 词典 columns 必须是列名列表。");
+            var names=sequence.Children.Cast<YamlScalarNode>().Select(value=>value.Value).ToArray();
+            if(names[0]!="text"||names.Length>1&&names[1]!="code"||names.Length>2&&names[2]!="weight")
+                throw new InvalidDataException("请将 Rime 词条按 text、code、weight 顺序排列。");
+        }catch(YamlException e){throw new InvalidDataException("Rime 词典表头 YAML 格式错误。",e);}
     }
 
     // Retain only requested readings. Multi-character words take precedence

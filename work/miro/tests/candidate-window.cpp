@@ -189,6 +189,27 @@ int wmain(int argc,wchar_t** argv){
   std::string row;
   if(!std::getline(saved,row) || row!=u8"你\tni\t10")return 17;
   saved.close();
+  // The settings editor owns the same lock from comparison through replacement.
+  // APPDATA above points only at this newly created synthetic candidate fixture.
+  auto lockFile=file;lockFile+=L".lock";
+  HANDLE wordsLock=CreateFileW(lockFile.c_str(),GENERIC_READ|GENERIC_WRITE,0,
+                               nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if(wordsLock==INVALID_HANDLE_VALUE)return 34;
+  click(toolbar()+dp(68),y);
+  CloseHandle(wordsLock);
+  auto favoriteIntact=[&](){
+    std::ifstream check(file,std::ios::binary);
+    std::string actual,extra;
+    return std::getline(check,actual)&&actual==row&&!std::getline(check,extra);
+  };
+  if(!favoriteIntact())return 35;
+  // A failed native replacement must leave the existing favorite intact.
+  HANDLE protectedWords=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,
+                                    nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if(protectedWords==INVALID_HANDLE_VALUE)return 36;
+  click(toolbar()+dp(68),y);
+  CloseHandle(protectedWords);
+  if(!favoriteIntact())return 37;
   click(toolbar()+dp(68),y);
   if(fs::file_size(file)!=0)return 18;
   click(toolbar()+dp(97),y);

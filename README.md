@@ -2,9 +2,9 @@
 
 Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一个字、一个词或一小段就按空格确认。接着打下一段时，智能模式会结合刚才选中的文字调整候选顺序。
 
-**[下载 v1.6.2 正式版 · MiroPinyin.exe](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.2/MiroPinyin.exe)** · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.2) · [安装与恢复](docs/independent-preview.md#用户升级路径) · [文件校验](#下载校验) · [版本记录](CHANGELOG.md)
+**[下载最新正式版 · MiroPinyin.exe](https://github.com/Misakamiro/MiroPinyin/releases/latest/download/MiroPinyin.exe)** · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/latest) · [安装与恢复](docs/independent-preview.md#用户升级路径) · [文件校验](#下载校验) · [版本记录](CHANGELOG.md)
 
-**v1.6.2 修复了万象模型下载完成后校验失败的问题。** 已有模型可以继续使用。之前遇到报错的用户，请先升级再开启智能模式，也可以[手动安装万象模型](#手动安装万象模型)。
+**v1.6.3 稳定性与数据保护更新。** 改进跨输入框异步上屏、敏感输入框判断、学习记录与收藏保存、备份回滚、安装迁移、词库索引和软件更新检查。延续 v1.6.2 对新旧万象模型的完整校验与复用支持。[详细变更](docs/releases/v1.6.3.md)。
 
 安装包自带输入引擎、单行候选框和 32 位、64 位输入组件。Windows 输入法列表里显示「Miro 拼音」，无需另装小狼毫。今后引擎和候选框随 Miro 一起更新。
 
@@ -14,11 +14,13 @@ Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一�
 | --- | --- |
 | 首次安装 | 打开 `MiroPinyin.exe`，在「概览」点击「安装 Miro 拼音」，按提示授予管理员权限。设置中心需要 WebView2。 |
 | v1.5.0 正式版 | 建议直接下载上方正式版。先保存设置和个人短语，确认或取消尚未上屏的拼音，关闭旧设置中心。保留原小狼毫和用户目录，打开新版，在「概览」点击「安装 Miro 拼音」。 |
-| v1.6.0 正式版或测试版 | 保存设置和个人短语，确认或取消正在输入的拼音。关闭旧设置中心，打开下载的 v1.6.2，在「概览」点击「更新 Miro 拼音」。 |
-| v1.6.1 正式版或测试版 | 打开「更新 → 软件更新 → 检查更新」，确认安装 v1.6.2。也可以关闭旧设置中心，直接打开上方安装包更新。 |
-| 1.6.2 测试版 | 已绑定发布公钥的测试版可在「更新 → 软件更新」中点击「检查更新」，确认安装同号正式版。也可以直接下载安装。 |
+| v1.6.0 正式版或测试版 | 保存设置和个人短语，确认或取消正在输入的拼音，关闭旧设置中心。直接下载最新版本，在「概览」点击「更新 Miro 拼音」。 |
+| v1.6.1 / v1.6.2 正式版或测试版 | 先备份，保存工作并关闭正在使用旧输入组件的应用。打开「更新 → 软件更新 → 检查更新」，或直接下载安装包。若旧版检查更新提示 403，请直接下载。 |
+| v1.6.3 测试版 | 已绑定发布公钥的测试版可检查并安装同号正式版；也可直接下载安装。 |
 
-**从 v1.5.0 或 v1.6.0 的更新页升级时**，仍由旧管理器负责退出。若提示无法访问临时文件 `%TEMP%\MiroUI-*\MiroUI.exe`，请及时点「确定」。设置中心重新打开后，在「更新」中核对版本为 1.6.2，且没有「测试版」字样。若仍是旧版，等更新流程结束后按上表直接安装。遇到签名或文件校验失败，请停止安装，重新下载并[核对文件](#下载校验)。
+**升级到 v1.6.3 前**，请保存工作、确认或取消未上屏的拼音，并关闭加载旧 Miro 输入组件的应用。新版输入服务采用 IPC 协议 2，旧客户端不能与新版服务混用。若管理器提示仍有旧组件占用，请关闭对应应用后重试；升级完成再打开应用。
+
+**从 v1.5.0 或 v1.6.0 的更新页升级时**，仍由旧管理器负责退出。若提示无法访问临时文件 `%TEMP%\MiroUI-*\MiroUI.exe`，请及时点「确定」。设置中心重新打开后，在「更新」中核对已安装的最新正式版本，且没有「测试版」字样。若仍是旧版，等更新流程结束后按上表直接安装。遇到签名或文件校验失败，请停止安装，重新下载并[核对文件](#下载校验)。
 
 安装完成后按 **Win + 空格** 选择「Miro 拼音」。默认使用雾凇拼音，在记事本输入 `nihao`，按空格确认「你好」。设置中心可以关闭。
 
@@ -34,7 +36,7 @@ Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一�
 
 ## 手动安装万象模型
 
-万象的同名 LTS 文件发生过更新。**遇到「万象模型校验失败」时，请先升级到 v1.6.2**，在「概览」重新开启「雾凇拼音」和「智能模式」，再点「应用设置」。旧版可能已清理校验失败的下载，首次重试需要联网。已有有效模型无需更换。
+万象的同名 LTS 文件发生过更新。**遇到「万象模型校验失败」时，请先升级到 v1.6.2 或更新版本**，在「概览」重新开启「雾凇拼音」和「智能模式」，再点「应用设置」。旧版可能已清理校验失败的下载，首次重试需要联网。已有有效模型无需更换。
 
 如果自动下载不方便，可以按以下步骤手动安装。
 
@@ -48,7 +50,7 @@ Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一�
 Get-FileHash -Algorithm SHA256 -LiteralPath .\wanxiang-lts-zh-hans.gram
 ```
 
-| v1.6.2 支持的简体模型 | 字节数 | SHA-256 |
+| v1.6.2 及以上已核验的简体模型 | 字节数 | SHA-256 |
 | --- | ---: | --- |
 | 上游于 2026 年 12 月 22 日更新 | 383,997,996 | `f524299e34277883f36068ec2cd036bac91d16656c39f66279c91408aa0a742b` |
 | 旧版可继续复用 | 383,924,268 | `8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e` |
@@ -80,17 +82,17 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\wanxiang-lts-zh-hans.gram
 - 「词库管理」支持 TXT、CSV、TSV、Excel、Rime 和常见搜狗 SCEL 词库。预览后可以调整优先级、置顶词条，最后点击「应用设置」。[导入指南](docs/user-dictionaries.md) · [示例 CSV](docs/miro-example.csv)
 - 「配置编辑器」可直接编辑 `weasel`、`default` 和 `rime_ice` 的自定义 YAML。个人短语需要单独保存。
 - 「学习记录」可按拼音、词语或「前词 → 后词」搜索，支持单条忘记和全部清除。相邻两段各限 1～4 个汉字，累计确认至少三次且后词至少主动改选过一次，才会保存为长期搭配。[学习规则](docs/independent-preview.md#常用搭配)
-- 解析、排序和个人学习在本机完成。只在可确认的普通输入框中临时核对光标前刚提交的文字。密码框、其他敏感字段和类型未知的输入框禁用这项核对。个人词库、学习记录、索引和备份请留在本机。[前文核对与纠错学习](docs/independent-preview.md#分段输入)
+- 解析、排序和个人学习在本机完成。只在可确认的普通输入框中临时核对光标前刚提交的文字。密码框、其他敏感字段和类型未知的输入框禁用这项核对。Miro 的额外语境学习在输入组件确认宿主实际写入后才发布；librime 自身的词频学习不属于该确认协议。个人词库、学习记录、索引和备份请留在本机。[前文核对与纠错学习](docs/independent-preview.md#分段输入)
 
 ## 下载校验
 
-[正式版 EXE](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.2/MiroPinyin.exe) 共 124,604,357 字节。在下载目录打开 PowerShell，执行以下命令，将结果与 [SHA256SUMS.txt](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.2/SHA256SUMS.txt) 核对。
+从[正式版发布页](https://github.com/Misakamiro/MiroPinyin/releases/latest)下载同一版本的 `MiroPinyin.exe` 和 [SHA256SUMS.txt](https://github.com/Misakamiro/MiroPinyin/releases/latest/download/SHA256SUMS.txt)。在下载目录打开 PowerShell，执行以下命令，将结果与该版本的摘要文件核对。
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\MiroPinyin.exe
 ```
 
-v1.6.2 正式版的 SHA-256 为 `107cc35cd5c3ad672a8876e06a87214bbc0404dfb7f8ffbc6243e22c249bd6f1`。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。
+每个版本的文件大小和 SHA-256 也记录在该版本的 `release.json` 中。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。更新清单签名不等同于 Windows Authenticode 文件签名。
 
 ## 开发与验证
 

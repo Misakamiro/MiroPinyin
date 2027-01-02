@@ -33,6 +33,8 @@ public class Options {
     public string Apps {get;set;}="";
     public List<string> Groups {get;set;}=Manager.Groups.Keys.ToList();
     public List<UserDictionary> Dictionaries {get;set;}=[];
+    // Null identifies a pre-ownership-tracking configuration.
+    public List<string>? ManagedAppPresets {get;set;}
 }
 
 public sealed partial class Manager {
@@ -62,6 +64,7 @@ public sealed partial class Manager {
     static readonly string[] Public=["cn_dicts/base.dict.yaml","cn_dicts/ext.dict.yaml","cn_dicts/tencent.dict.yaml","en_dicts/en.dict.yaml","en_dicts/en_ext.dict.yaml"];
     static readonly JsonSerializerOptions Json=new(){WriteIndented=true};
     public string Root, Home, Bin="";
+    internal string ModelCacheHome {get;set;}
     public Action<string> Status=delegate{};
     public bool Offline=>Assembly.GetExecutingAssembly().GetManifestResourceNames().Contains("offline.zip");
     public bool Installed=>File.Exists(State);
@@ -81,6 +84,7 @@ public sealed partial class Manager {
         Testing=sandbox!=null;
         Root=Path.Combine(sandbox??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"MiroPinyin"),"data");
         Home=sandbox!=null?Path.Combine(sandbox,"MiroPinyin"):Path.Combine(LegacyHome,"Independent");
+        ModelCacheHome=Home;
         Detect();
     }
     public void Detect(){
@@ -136,15 +140,20 @@ public sealed partial class Manager {
         Directory.CreateDirectory(Home);
         File.AppendAllText(Log,$"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {text}\n");Status(text);
     }
-    public string Backup(bool auto=false){
+    // A new snapshot explicitly marks absent favorites. Old archives have no
+    // such evidence, so an omitted file in those archives remains ambiguous.
+    const string WordsAbsentMarker="_miro_words_absent.v1";
+    public string Backup(bool auto=false)=>BackupCore(auto,wordsLocked:false);
+    string BackupLocked(bool auto=false)=>BackupCore(auto,wordsLocked:true);
+    string BackupCore(bool auto,bool wordsLocked){
         Directory.CreateDirectory(Backups);
         var path=Path.Combine(Backups,(auto?"自动":"手动")+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".zip");
         var partial=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try{WriteBackup(partial);File.Move(partial,path);}finally{File.Delete(partial);}
+        try{WriteBackup(partial,wordsLocked);File.Move(partial,path);}finally{File.Delete(partial);}
         if(auto)foreach(var old in Directory.GetFiles(Backups,"自动*.zip").OrderDescending().Skip(5))File.Delete(old);
         return path;
     }
-    void WriteBackup(string path){
+    void WriteBackup(string path,bool wordsLocked){
         using(var z=ZipFile.Open(path,ZipArchiveMode.Create)){
             foreach(var part in new[]{"","cn_dicts","en_dicts","lua","opencc"}){
                 var dir=Path.Combine(Root,part);
@@ -152,11 +161,26 @@ public sealed partial class Manager {
                 foreach(var f in Directory.EnumerateFiles(dir,"*",new EnumerationOptions{RecurseSubdirectories=part!="",AttributesToSkip=FileAttributes.ReparsePoint})){
                     var rel=Path.GetRelativePath(Root,f).Replace('\\','/');
                     if(part=="" && rel!=Lexicon && (!Regex.IsMatch(rel,@"\.(yaml|txt|tsv|lua)$")||rel is "installation.yaml" or "user.yaml"))continue;
+                    if(string.Equals(f,Words,StringComparison.OrdinalIgnoreCase))continue;
                     Cancel.ThrowIfCancellationRequested();
                     z.CreateEntryFromFile(f,rel,CompressionLevel.Fastest);
                 }
             }
             if(Installed)z.CreateEntryFromFile(State,"_state.json");
+            // Snapshot just the favorites under the native/settings lock.
+            // Do not hold this lock while compressing the large dictionaries,
+            // or create a lock file in an otherwise empty pre-install profile.
+            using var wordsGate=!wordsLocked&&Directory.Exists(Root)&&
+                (Installed||Directory.EnumerateFileSystemEntries(Root).Any())?AcquireWords(Words):null;
+            Cancel.ThrowIfCancellationRequested();
+            FileAttributes? attributes;
+            try{attributes=File.GetAttributes(Words);}
+            catch(Exception e)when(e is FileNotFoundException or DirectoryNotFoundException){attributes=null;}
+            // Missing is different from skipped or an invalid reparse point.
+            // Only record absence when the OS confirms it.
+            if(attributes==null)z.CreateEntry(WordsAbsentMarker);
+            else if(!attributes.Value.HasFlag(FileAttributes.ReparsePoint)&&!attributes.Value.HasFlag(FileAttributes.Directory))
+                z.CreateEntryFromFile(Words,Path.GetFileName(Words),CompressionLevel.Fastest);
         }
         using(var z=ZipFile.OpenRead(path))foreach(var e in z.Entries){Cancel.ThrowIfCancellationRequested();using var f=e.Open();f.CopyTo(Stream.Null);}
     }
@@ -165,34 +189,205 @@ public sealed partial class Manager {
         if(!path.StartsWith(Path.TrimEndingDirectorySeparator(Root)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||rel.Contains(':'))throw new Exception("备份路径异常");
         return path;
     }
-    void ExtractSnapshot(string path){
+    static bool IsWordsAbsentMarker(string name)=>string.Equals(name,WordsAbsentMarker,StringComparison.OrdinalIgnoreCase);
+    string SnapshotTarget(string name)=>string.Equals(name,"_state.json",StringComparison.OrdinalIgnoreCase)?State:Safe(name);
+
+    static void ExtractStaged(ZipArchiveEntry entry,string path){
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{entry.ExtractToFile(temporary,false);ReplaceStaged(temporary,path);}
+        finally{File.Delete(temporary);}
+    }
+
+    // A restore transaction uses its already-verified pre-restore backup as
+    // undo data. Restore only files actually changed by this operation, and
+    // remove only files we created. In particular, never erase every file
+    // missing from an old (possibly intentionally incomplete) archive.
+    sealed class SnapshotUndo : IDisposable {
+        readonly Manager manager;
+        readonly ZipArchive before;
+        readonly Dictionary<string,ZipArchiveEntry> previous=new(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> recorded=new(StringComparer.OrdinalIgnoreCase);
+        readonly List<string> changed=[];
+        readonly List<string> addedDirectories=[];
+        internal bool HasChanges=>changed.Count>0||addedDirectories.Count>0;
+
+        internal SnapshotUndo(Manager manager,string backup){
+            this.manager=manager;
+            before=ZipFile.OpenRead(backup);
+            try{
+                foreach(var entry in before.Entries){
+                    if(IsWordsAbsentMarker(entry.FullName))continue;
+                    if(!previous.TryAdd(manager.SnapshotTarget(entry.FullName),entry))
+                        throw new InvalidDataException("备份包含重复文件。");
+                }
+            }catch{before.Dispose();throw;}
+        }
+        void CheckPath(string path){
+            // Do not follow directory links out of the managed data area or
+            // replace a reparse point. A directory with a file's name is a
+            // conflict, not an object to remove during rollback.
+            var root=string.Equals(path,manager.State,StringComparison.OrdinalIgnoreCase)?manager.Home:manager.Root;
+            for(string? current=path;current!=null;current=Path.GetDirectoryName(current)){
+                try{
+                    var attributes=File.GetAttributes(current);
+                    if(attributes.HasFlag(FileAttributes.ReparsePoint)||
+                       string.Equals(current,path,StringComparison.OrdinalIgnoreCase)&&attributes.HasFlag(FileAttributes.Directory))
+                        throw new IOException("恢复路径存在目录或链接冲突，已保留原文件。");
+                }catch(Exception e)when(e is FileNotFoundException or DirectoryNotFoundException){}
+                if(string.Equals(current,root,StringComparison.OrdinalIgnoreCase))break;
+            }
+        }
+        void Prepare(string path){
+            CheckPath(path);
+            if(recorded.Contains(path))return;
+            // Existing files must have a copy in the verified backup. This
+            // avoids overwriting unknown files that the backup format excludes.
+            if(File.Exists(path)!=previous.ContainsKey(path))
+                throw new IOException("恢复前文件状态已变化或无法备份，已保留原文件。");
+        }
+        void Record(string path){
+            if(recorded.Add(path))changed.Add(path);
+        }
+        void PrepareDirectory(string path){
+            var missing=new Stack<string>();
+            for(var dir=Path.GetDirectoryName(path);dir!=null&&!Directory.Exists(dir);dir=Path.GetDirectoryName(dir))
+                missing.Push(dir);
+            while(missing.TryPop(out var dir)){
+                Directory.CreateDirectory(dir);
+                addedDirectories.Add(dir);
+            }
+        }
+        internal void Write(ZipArchiveEntry entry,string path){
+            Prepare(path);
+            PrepareDirectory(path);
+            ExtractStaged(entry,path);
+            Record(path);
+        }
+        internal void WriteText(string path,string text){
+            Prepare(path);
+            PrepareDirectory(path);
+            Put(path,text);
+            Record(path);
+        }
+        internal void Delete(string path){
+            Prepare(path);
+            if(!File.Exists(path))return;
+            File.Delete(path);
+            Record(path);
+        }
+        internal void Rollback(){
+            var errors=new List<Exception>();
+            foreach(var path in changed.AsEnumerable().Reverse()){
+                try{
+                    CheckPath(path);
+                    if(previous.TryGetValue(path,out var original))ExtractStaged(original,path);
+                    else if(File.Exists(path))File.Delete(path);
+                }catch(Exception e){errors.Add(e);}
+            }
+            foreach(var dir in addedDirectories.AsEnumerable().Reverse()){
+                try{
+                    if(Directory.Exists(dir)&&!File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint)&&
+                       !Directory.EnumerateFileSystemEntries(dir).Any())Directory.Delete(dir);
+                }catch(Exception e){errors.Add(e);}
+            }
+            if(errors.Count>0)throw new AggregateException("恢复前备份仍然保留，未能完整撤销本次更改。",errors);
+        }
+        public void Dispose()=>before.Dispose();
+    }
+
+    void ExtractSnapshot(string path,bool restoreWords=true,SnapshotUndo? undo=null){
         using var z=ZipFile.OpenRead(path);
+        var markers=z.Entries.Where(e=>IsWordsAbsentMarker(e.FullName)).ToArray();
+        if(markers.Length>1||markers.Any(e=>e.Length!=0))
+            throw new InvalidDataException("备份的短语记录无效。");
+        bool wordsAbsent=markers.Length==1;
+        var entries=z.Entries.Where(e=>!IsWordsAbsentMarker(e.FullName)).Select(e=>(Entry:e,Path:SnapshotTarget(e.FullName))).ToArray();
+        var targets=entries.Select(e=>e.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(targets.Count!=entries.Length||wordsAbsent&&targets.Contains(Words))
+            throw new InvalidDataException("备份包含重复或矛盾的记录。");
         bool hadImports=Installed&&Load().Dictionaries.Count>0;
-        foreach(var e in z.Entries){
-            var f=e.FullName=="_state.json"?State:Safe(e.FullName);
-            Directory.CreateDirectory(Path.GetDirectoryName(f)!);
-            e.ExtractToFile(f,true);
+        void Delete(string file){
+            if(undo!=null)undo.Delete(file);
+            else File.Delete(file);
         }
-        if(hadImports&&z.GetEntry(Catalog)==null){
+        foreach(var (entry,file) in entries){
+            if(string.Equals(file,Words,StringComparison.OrdinalIgnoreCase)&&!restoreWords)continue;
+            if(undo!=null)undo.Write(entry,file);
+            else ExtractStaged(entry,file);
+        }
+        if(restoreWords&&wordsAbsent)Delete(Words);
+        if(hadImports&&!targets.Contains(Safe(Catalog))){
             foreach(var key in new[]{Catalog,PinsFile,Table+".dict.yaml"})
-                if(z.GetEntry(key)==null)File.Delete(Safe(key));
-            if(z.GetEntry("_state.json")==null)File.Delete(State);
+                if(!targets.Contains(Safe(key)))Delete(Safe(key));
+            if(!targets.Contains(State))Delete(State);
         }
     }
-    public void Restore(string path){
-        if(!Directory.GetFiles(Backups,"*.zip").Contains(path))throw new Exception("请选择本机备份");
-        string prev=Backup();
-        try{ExtractSnapshot(path);Deploy();}catch{ExtractSnapshot(prev);Deploy();throw;}
-        Note("已恢复配置，学习记录未覆盖。");
+    void UndoRestore(SnapshotUndo undo,string backup,Exception original){
+        try{undo.Rollback();if(undo.HasChanges)Deploy();}
+        catch(Exception error){
+            throw new IOException("恢复失败且未能完整撤销。恢复前的备份已保留："+backup,new AggregateException(original,error));
+        }
     }
-    public void Unmanage(){
+    string ReconcileDictionarySchedule(string message){
+        if(Testing)return message;
+        try{var options=Load();Schedule(Installed&&options.Ice?options.Days:0);}
+        catch(Exception e){message+="\n更新任务未配置："+e.Message;}
+        return message;
+    }
+    // A legacy/pre-install snapshot can lack options.json. Keep the independent
+    // installation recognized, without reusing metadata for missing components.
+    void EnsureRestoredState(bool snapshotHasState,Options previous,SnapshotUndo undo){
+        if(snapshotHasState&&File.Exists(State))return;
+        var options=ReadCurrent();
+        options.Ice=File.Exists(Safe("rime_ice.schema.yaml"));
+        options.Smart=options.Ice&&SmartNow;
+        options.Import=options.Ice&&options.Import&&File.Exists(Safe("cn_dicts/miro_microsoft.dict.yaml"));
+        options.Dictionaries=[];
+        options.ManagedAppPresets=null;
+        options.Days=previous.Days;
+        undo.WriteText(State,JsonSerializer.Serialize(options,Json));
+    }
+    bool SnapshotHasState(string path){
+        using var archive=ZipFile.OpenRead(path);
+        return archive.Entries.Any(e=>string.Equals(e.FullName,"_state.json",StringComparison.OrdinalIgnoreCase));
+    }
+    public string Restore(string path){
+        if(!Directory.GetFiles(Backups,"*.zip").Contains(path))throw new Exception("请选择本机备份");
+        var previous=Load();
+        bool wasInstalled=Installed,snapshotHasState=SnapshotHasState(path);
+        using var wordsGate=AcquireWords(Words);
+        string prev=BackupLocked();
+        using var undo=new SnapshotUndo(this,prev);
+        try{
+            ExtractSnapshot(path,undo:undo);
+            Deploy();
+            if(wasInstalled)EnsureRestoredState(snapshotHasState,previous,undo);
+            if(Installed&&Load()==null)throw new InvalidDataException("备份设置无效。");
+        }catch(Exception error){UndoRestore(undo,prev,error);throw;}
+        var message=ReconcileDictionarySchedule("已恢复配置，学习记录未覆盖。");
+        Note(message);return message;
+    }
+    public string Unmanage(){
         var original=Path.Combine(Home,"original.zip");
         if(!File.Exists(original))throw new Exception("未找到首次应用前的备份。");
-        Backup();Schedule(0);ExtractSnapshot(original);
-        using var archive=ZipFile.OpenRead(original);
-        foreach(string name in new[]{"weasel.custom.yaml","default.custom.yaml","rime_ice.custom.yaml"})
-            if(archive.GetEntry(name)==null&&File.Exists(Safe(name)))File.Delete(Safe(name));
-        Deploy();File.Delete(State);Note("已停止维护。");
+        var previous=Load();
+        bool snapshotHasState=SnapshotHasState(original);
+        using var wordsGate=AcquireWords(Words);
+        string prev=BackupLocked();
+        using var undo=new SnapshotUndo(this,prev);
+        try{
+            ExtractSnapshot(original,undo:undo);
+            using(var archive=ZipFile.OpenRead(original))
+                foreach(string name in new[]{"weasel.custom.yaml","default.custom.yaml","rime_ice.custom.yaml"})
+                    if(archive.GetEntry(name)==null&&File.Exists(Safe(name)))undo.Delete(Safe(name));
+            Deploy();
+            EnsureRestoredState(snapshotHasState,previous,undo);
+            var options=Load();options.Days=0;
+            undo.WriteText(State,JsonSerializer.Serialize(options,Json));
+        }catch(Exception error){UndoRestore(undo,prev,error);throw;}
+        var message=ReconcileDictionarySchedule("已恢复初始配置并关闭公共词库自动更新；保留已安装的输入法。");
+        Note(message);return message;
     }
     async Task<bool> Fetch(string url,string target,HttpClient? client=null){
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
@@ -240,7 +435,7 @@ public sealed partial class Manager {
         }
     }
     async Task<string> DownloadModel(HttpClient? client=null){
-        var file=Path.Combine(Home,Model+".partial");
+        var file=Path.Combine(ModelCacheHome,Model+".partial");
         if(ValidModel(file))return file;
         for(int attempt=0;;attempt++){
             bool resumed=await Fetch(ModelUrl,file,client);
@@ -252,6 +447,14 @@ public sealed partial class Manager {
                 throw new InvalidDataException("万象模型校验失败，已保留原配置。请检查软件更新，或使用与本版匹配的模型。");
             Progress("重新下载万象模型","续传文件校验失败，正在从头下载。",null,true);
         }
+    }
+    internal void CleanupModelCache(){
+        // Only consume a shared cache after the real profile is activated.
+        // A failed stage must retain the partial or fully verified download.
+        var cached=Path.Combine(ModelCacheHome,Model+".partial");
+        try{
+            if(ValidModel(cached)&&ValidModel(Safe(Model)))File.Delete(cached);
+        }catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
     }
     public async Task PrepareBase(string stage){
         using var pack=Resource();
@@ -277,6 +480,35 @@ public sealed partial class Manager {
             var f=Path.Combine(stage,kv.Key);
             if(!File.Exists(f)||!Hash(f).Equals(kv.Value,StringComparison.OrdinalIgnoreCase))throw new Exception("上游文件与当前发行版不一致，请使用离线版。");
         }
+    }
+    static bool IsDevelopmentPreset(string key)=>Regex.IsMatch(key,@"/(code|devenv|wt|pwsh|powershell|windowsterminal|cmd|notepad|wechat|weixin|qq|codex|chatgpt)\.");
+    static bool PresetEnabled(Options options,string key)=>IsDevelopmentPreset(key)?options.Coding:options.Games;
+    static void ReconcileAppPresets(JsonObject ui,JsonObject style,Options previous,Options next,bool hasPrevious,HashSet<string> explicitApps){
+        var before=previous.ManagedAppPresets?.ToHashSet(StringComparer.Ordinal)??new HashSet<string>(StringComparer.Ordinal);
+        var owned=new List<string>();
+        foreach(var kv in style.Where(k=>k.Key.StartsWith("app_options/",StringComparison.Ordinal))){
+            string key=kv.Key;
+            var current=ui[key];
+            // Earlier releases did not track ownership. Exact existing values
+            // in an enabled group are the only ones we can infer. For a
+            // group already disabled, an explicit off-to-on transition
+            // claims exact defaults so the next off removes stale presets.
+            bool exact=JsonNode.DeepEquals(current,kv.Value);
+            bool legacyOwned=hasPrevious&&previous.ManagedAppPresets==null&&PresetEnabled(previous,key)&&exact;
+            bool claimed=hasPrevious&&!PresetEnabled(previous,key)&&PresetEnabled(next,key)&&exact;
+            bool wasOwned=before.Contains(key)||legacyOwned||claimed;
+            // Explicit application choices and nested user rules take priority.
+            if(explicitApps.Contains(key))continue;
+            bool nestedUserRule=ui["app_options"] is JsonObject nested&&nested.ContainsKey(key["app_options/".Length..]);
+            if(!PresetEnabled(next,key)||nestedUserRule){
+                if(wasOwned&&JsonNode.DeepEquals(current,kv.Value))ui.Remove(key);
+                continue;
+            }
+            if(!ui.ContainsKey(key)){
+                ui[key]=kv.Value?.DeepClone();owned.Add(key);
+            }else if(wasOwned&&JsonNode.DeepEquals(current,kv.Value))owned.Add(key);
+        }
+        next.ManagedAppPresets=owned;
     }
     public async Task Apply(Options o,JsonObject? original=null,JsonObject? draft=null){
         Detect();
@@ -391,16 +623,19 @@ public sealed partial class Manager {
                 if(original==null||def["ascii_composer/switch_key/Shift_R"]==null)def["ascii_composer/switch_key/Shift_R"]=o.Right?"commit_code":"noop";
                 edits["default.custom.yaml"]=Patch(def);
             }
-            if(o.Skin||o.Games||o.Coding||o.Apps.Length>0){
+            if(o.Skin||o.Games||o.Coding||o.Apps.Length>0||File.Exists(Safe("weasel.custom.yaml"))){
                 var ui=ReadPatch(Safe("weasel.custom.yaml"));
+                var priorUi=ui.DeepClone();
                 var style=JsonNode.Parse(Text(z,"skin.json"))!["patch"]!.AsObject();
+                var explicitApps=o.Apps.Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)
+                    .Select(line=>"app_options/"+line.Split('=')[0].ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
+                ReconcileAppPresets(ui,style,Load(),o,Installed,explicitApps);
                 foreach(var kv in style){
-                    bool app=kv.Key.StartsWith("app_options/");
-                    bool dev=Regex.IsMatch(kv.Key,"/(code|devenv|wt|pwsh|powershell|windowsterminal|cmd|notepad|wechat|weixin|qq|codex|chatgpt)\\.");
-                    if(app?(dev?o.Coding:o.Games):o.Skin){
+                    if(kv.Key.StartsWith("app_options/",StringComparison.Ordinal))continue;
+                    if(o.Skin){
                         if((kv.Key=="style/layout"||kv.Key.StartsWith("preset_color_schemes/")) && ui[kv.Key] is JsonObject layout){
                             foreach(var pair in kv.Value!.AsObject())layout[pair.Key]??=pair.Value?.DeepClone();
-                        }else if(!app&&original!=null&&ui.ContainsKey(kv.Key)){
+                        }else if(original!=null&&ui.ContainsKey(kv.Key)){
                             continue;
                         }else ui[kv.Key]=kv.Value?.DeepClone();
                     }
@@ -416,10 +651,18 @@ public sealed partial class Manager {
                     var pair=line.Split('=');
                     if(pair.Length!=2||!Regex.IsMatch(pair[0],@"^[\w .-]+\.exe$")||pair[1] is not ("中" or "英" or "跟随"))throw new Exception("应用格式示例：code.exe=英");
                     var key="app_options/"+pair[0].ToLowerInvariant();
-                    if(pair[1]=="跟随")ui.Remove(key);else ui[key]=new JsonObject{["ascii_mode"]=pair[1]=="英"};
+                    if(pair[1]=="跟随"){
+                        if(ui[key] is JsonObject rule){
+                            rule.Remove("ascii_mode");
+                            if(rule.Count==0)ui.Remove(key);
+                        }else ui.Remove(key);
+                    }else{
+                        if(ui[key] is JsonObject rule)rule["ascii_mode"]=pair[1]=="英";
+                        else ui[key]=new JsonObject{["ascii_mode"]=pair[1]=="英"};
+                    }
                 }
-                edits["weasel.custom.yaml"]=Patch(ui);
-            }
+                if(!JsonNode.DeepEquals(priorUi,ui)||o.Skin||o.Apps.Length>0)edits["weasel.custom.yaml"]=Patch(ui);
+            }else o.ManagedAppPresets=[];
             if(!o.Ice&&!JsonNode.DeepEquals(JsonSerializer.SerializeToNode(o.Dictionaries),JsonSerializer.SerializeToNode(Load().Dictionaries)))
                 throw new InvalidDataException("请先开启雾凇拼音，再应用个人词库。");
             if(original!=null&&draft!=null)MergeEditor(edits,original,draft);
@@ -465,12 +708,12 @@ public sealed partial class Manager {
                 Progress("恢复原来的设置","新配置没有通过检查，正在恢复之前的文件。",null,false);
                 if(previousModel!=null)File.Move(previousModel,Safe(Model),true);
                 foreach(var key in added)File.Delete(Safe(key));
-                ExtractSnapshot(before);Deploy();throw;
+                ExtractSnapshot(before,restoreWords:false);Deploy();throw;
             }
             if(previousModel!=null){
                 try{File.Delete(previousModel);}catch(IOException){}catch(UnauthorizedAccessException){}
             }
-            if(files.TryGetValue(Model,out var downloaded)){
+            if(string.Equals(ModelCacheHome,Home,StringComparison.OrdinalIgnoreCase)&&files.TryGetValue(Model,out var downloaded)){
                 try{File.Delete(downloaded);}catch(IOException){}catch(UnauthorizedAccessException){}
             }
             Note("已应用所选组件。");
@@ -519,7 +762,7 @@ public sealed partial class Manager {
                     foreach(var k in changes)File.Copy(Path.Combine(stage.FullName,k),Safe(k),true);
                     if(Load().Smart)BuildLexicon();
                     Deploy();
-                }catch{if(!hadIndex)File.Delete(Safe(Lexicon));ExtractSnapshot(snapshot);Deploy();throw;}
+                }catch{if(!hadIndex)File.Delete(Safe(Lexicon));ExtractSnapshot(snapshot,restoreWords:false);Deploy();throw;}
             }
             Put(Path.Combine(Home,"last"),DateTime.UtcNow.ToString("O"));
             Note(changes.Count==0?"公共词表已是最新。":$"已更新 {changes.Count} 份公共词表。");

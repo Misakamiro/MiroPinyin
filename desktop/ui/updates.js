@@ -11,6 +11,7 @@ function updates(){
     message('更新至 '+release.version,'将一起更新输入引擎和增强候选框，保留设置与词库。部分应用会在下次打开时生效。',()=>software('install'));
   },true);
   btn(buttons,'检查更新',()=>software('check'),!release?.available);
+  if(release?.available)btn(buttons,'发布说明',async()=>{try{await invoke('manage',{action:'software-notes',request:{}})}catch(error){message('无法打开发布说明',String(error))}});
   if(state.cached)add('p','新版已准备好，稍后仍可在这里安装。');
   add('h2','词库更新');
   add('p',state.schedule);
@@ -23,6 +24,9 @@ function updates(){
 }
 async function software(operation){
   if(!invoke)return message('界面预览','预览模式不会连接 GitHub。');
+  // A new check invalidates the backend's previous offer immediately. A
+  // failed or cancelled check must not leave its install/notes buttons active.
+  if(operation==='check'){release=null;state.cached=null;draw(6)}
   message(operation==='check'?'正在检查软件更新':'正在下载更新','正在连接 GitHub。');
   const progress=dialog.querySelector('progress');
   progress.hidden=false;progress.removeAttribute('value');
@@ -45,8 +49,18 @@ async function software(operation){
     if(data.restart){
       message('正在安装更新','完成后将自动重新打开 Miro。');
       panel.replaceChildren();const launch=await send('restart');if(launch.deferred){dialog.close();message('等待输入结束','已保留安装确认，空闲时重试。');return}window.close();
-    }else if(data.cancelled)message('已取消',data.message);
-    else{release=data;draw(6)}
-  }catch(e){dialog.close();message('软件更新未完成',String(e))}
+    }else if(data.cancelled){
+      if(operation==='check'){release={message:'检查已取消，请重新检查更新。'};draw(6)}
+      message('已取消',data.message)
+    }else{
+      release=data;
+      if(operation==='check')state.cached=data.downloaded?data:null;
+      draw(6)
+    }
+  }catch(e){
+    dialog.close();
+    if(operation==='check'){release={message:'检查更新未完成，请重新检查。'};state.cached=null;draw(6)}
+    message('软件更新未完成',String(e))
+  }
   finally{dialog.oncancel=null;progress.removeAttribute('value')}
 }

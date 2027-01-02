@@ -33,7 +33,7 @@ internal sealed class SpellingTable {
         if(tail!=0)Continuation(prefix*131+'0'+tail);
     }
 
-    public void Add(byte[] row,int weight,bool shared) {
+    public void AddReading(byte[] row,int weight) {
         if(bytes>Limit)return;
         int end=Array.IndexOf(row,(byte)':');
         int hash=0;
@@ -53,14 +53,26 @@ internal sealed class SpellingTable {
             left+=3;
             syllable=i+1;
         }
-        if(end>12){
-            // Longer keys only corroborate a confirmed left word plus a repair.
-            if(shared&&end<=24&&weight>=3000)compounds.Add((row,length,hash));
+    }
+
+    public void AddWord(string key,string word,int weight,int publicWeight){
+        if(bytes>Limit)return;
+        var hash=Hash(Encoding.ASCII.GetBytes(key));
+        if(key.Length>12){
+            // Longer keys are only used for public corroboration, not lookup.
+            if(key.Length<=24&&publicWeight>=3000){
+                var row=Encoding.UTF8.GetBytes($"{key}:{word}:{publicWeight}");
+                compounds.Add((row,row.Length,hash));
+            }
             return;
         }
-        // A trailing colon marks a local-only row. It still participates in
-        // direct word lookup, but cannot validate a generated combination.
-        Store(row,shared?length:length+1,hash);
+        // Existing SLEX1 readers still use overall weight for lookup. A
+        // trailing colon marks local-only; a colon and number stores separate
+        // public weight for a mixed entry (older readers conservatively treat
+        // it as local-only). Equal public/overall keeps the old compact form.
+        string suffix=publicWeight==weight?"":publicWeight==0?":":":"+publicWeight;
+        var entry=Encoding.UTF8.GetBytes($"{key}:{word}:{weight}{suffix}");
+        Store(entry,entry.Length,hash);
     }
 
     void Store(byte[] row,int length,int hash){

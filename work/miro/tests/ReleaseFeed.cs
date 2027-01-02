@@ -10,18 +10,27 @@ public sealed partial class Manager {
     // Only the disposable --test manager gets this transport and disposable key.
     sealed class TestRelease(Manifest manifest,byte[] body,byte[] signature):HttpMessageHandler {
         public int Downloads,Checks;
-        public bool IsPreview;
+        public bool NoStable,MissingManifest;
+        public HttpStatusCode? Failure;
+        public byte[]? ManifestOverride;
         public bool Offline;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){
             token.ThrowIfCancellationRequested();
             if(Offline)throw new HttpRequestException("offline");
             var url=request.RequestUri!.AbsoluteUri;
             HttpContent file;
-            if(url==$"https://api.github.com/repos/{Project}/releases/latest"){
+            if(url==LatestReleaseUrl+"/download/release.json"){
                 Checks++;
-                file=new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new {tag_name="v"+manifest.Version,draft=false,prerelease=IsPreview,body="测试更新"}));
-            }else if(url==DownloadUrl(manifest.Version,"release.json"))file=new ByteArrayContent(body);
-            else if(url==DownloadUrl(manifest.Version,"release.sig"))file=new ByteArrayContent(signature);
+                if(Failure is {} status)return Task.FromResult(new HttpResponseMessage(status));
+                if(NoStable||MissingManifest)return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                file=new ByteArrayContent(ManifestOverride??body);
+            }else if(url==LatestReleaseUrl){
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){
+                    RequestMessage=new HttpRequestMessage(HttpMethod.Get,NoStable?
+                        "https://github.com/"+Project+"/releases":
+                        "https://github.com/"+Project+"/releases/tag/v"+manifest.Version)
+                });
+            }else if(url==DownloadUrl(manifest.Version,"release.sig"))file=new ByteArrayContent(signature);
             else if(url==DownloadUrl(manifest.Version,Asset)){
                 Downloads++;
                 file=new StreamContent(File.OpenRead(Self));
@@ -36,6 +45,10 @@ public sealed partial class Manager {
         var file=new Manifest(Project,VersionText,Asset,new FileInfo(Self).Length,BuildHash.Value);
         var body=JsonSerializer.SerializeToUtf8Bytes(file);
         var signature=key.SignData(body,HashAlgorithmName.SHA256);
+        if(ReleasePageUrl(file.Version)!=$"https://github.com/{Project}/releases/tag/v{file.Version}")
+            throw new Exception("Unexpected release notes destination");
+        try{ReleasePageUrl("../unsafe");throw new Exception("Unsafe release notes URL");}
+        catch(InvalidDataException){}
         using var source=new TestRelease(file,body,signature);
         using var http=new HttpClient(source);
         var sandbox=new Manager(Directory.CreateTempSubdirectory("Miro-Test-feed-").FullName){
@@ -43,15 +56,30 @@ public sealed partial class Manager {
             installedVersion="1.5.0"
         };
         var none=CancellationToken.None;
-        source.IsPreview=true;
+        source.NoStable=true;
         await sandbox.CheckSoftware(none);
         if(sandbox.available!=null)throw new Exception("Prerelease offered");
-        source.IsPreview=false;
+        source.NoStable=false;
+        source.MissingManifest=true;
+        try{await sandbox.CheckDaily(()=>true);throw new Exception("Missing release asset accepted as no update");}
+        catch(HttpRequestException e)when(e.StatusCode==HttpStatusCode.NotFound){}
+        source.MissingManifest=false;
+        foreach(var status in new[]{HttpStatusCode.Forbidden,HttpStatusCode.TooManyRequests}){
+            source.Failure=status;
+            try{await sandbox.CheckDaily(()=>true);throw new Exception("Rate limit accepted as no update");}
+            catch(HttpRequestException e)when(e.StatusCode==status){}
+            if(sandbox.available!=null||File.Exists(sandbox.LastCheck))throw new Exception("Rate limit suppressed retry");
+        }
+        source.Failure=null;
         source.Offline=true;
         try{await sandbox.CheckDaily(()=>true);throw new Exception("Offline update accepted");}
         catch(HttpRequestException){}
         if(File.Exists(sandbox.LastCheck))throw new Exception("Offline check suppressed next retry");
         source.Offline=false;
+        source.ManifestOverride=JsonSerializer.SerializeToUtf8Bytes(file with{Version="../unsafe"});
+        try{await sandbox.CheckSoftware(none);throw new Exception("Unsafe manifest version accepted");}
+        catch(InvalidDataException){}
+        source.ManifestOverride=null;
         await sandbox.CheckSoftware(none);
         if(sandbox.available?.File!=file||source.Downloads!=0)throw new Exception("Check must not install or download the EXE");
         if(await sandbox.CheckDaily(()=>false)!=null||source.Downloads!=0||File.Exists(sandbox.LastCheck))
@@ -78,10 +106,18 @@ public sealed partial class Manager {
         signature[0]^=1;
         try{await sandbox.CheckSoftware(none);throw new Exception("Bad signature accepted");}
         catch(InvalidDataException){}
+        var oldVersion=sandbox.installedVersion;
+        sandbox.installedVersion=VersionText;
+        try{await sandbox.CheckSoftware(none);throw new Exception("Unsigned same-version result accepted");}
+        catch(InvalidDataException){}
+        signature[0]^=1;
+        await sandbox.CheckSoftware(none);
+        if((sandbox.available!=null)!=Preview)throw new Exception("Verified same-version result has wrong upgrade eligibility");
+        sandbox.installedVersion=oldVersion;
         File.AppendAllText(cached,"!");
         if(sandbox.LoadCached(VersionText)!=null)throw new Exception("Changed cached file accepted");
         CleanUpdate(Path.GetDirectoryName(cached)!);
         File.AppendAllText("check.log","PASS simulated latest from 1.5.0"+(sandbox.installedVersion=="1.5.0"?"":" and "+sandbox.installedVersion)+" to "+VersionText+
-            ": offline, prerelease, verify, stage, postpone, reuse, tamper rejection\n");
+            ": static manifest, absent/missing assets, 403/429, offline, prerelease, verify, stage, postpone, reuse, tamper rejection\n");
     }
 }

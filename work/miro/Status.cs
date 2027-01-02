@@ -10,11 +10,33 @@ public sealed partial class Manager {
     public CancellationToken Cancel=CancellationToken.None;
     public Action<string,string,double?,bool> Progress=delegate{};
     string Schema=>Safe("build/rime_ice.schema.yaml");
-    public bool SmartNow=>File.Exists(Schema)&&File.Exists(Safe(Model))&&Regex.IsMatch(File.ReadAllText(Schema),@"(?m)^\s*language: ['""]?wanxiang-lts-zh-hans\b");
+    bool ModelConfigured=>File.Exists(Schema)&&Regex.IsMatch(File.ReadAllText(Schema),@"(?m)^\s*language: ['""]?wanxiang-lts-zh-hans\b");
+    // Status may be queried several times for one view. Cache only the UI
+    // result, bounded by file identity metadata and a short refresh interval.
+    // Download, staging and installation still verify the actual full digest.
+    (string Path,long Size,long Modified,long Created,bool Valid,long Checked)? modelStatus;
+    bool ModelValidForStatus(){
+        try{
+            var path=Safe(Model);
+            var info=new FileInfo(path);
+            if(!info.Exists){modelStatus=null;return false;}
+            var now=Environment.TickCount64;
+            var size=info.Length;var modified=info.LastWriteTimeUtc.Ticks;var created=info.CreationTimeUtc.Ticks;
+            if(modelStatus is {} old&&old.Path==path&&old.Size==size&&old.Modified==modified&&old.Created==created&&now-old.Checked<30000)
+                return old.Valid;
+            bool valid=ValidModel(path);
+            info.Refresh();
+            if(!info.Exists||info.Length!=size||info.LastWriteTimeUtc.Ticks!=modified||info.CreationTimeUtc.Ticks!=created){modelStatus=null;return false;}
+            modelStatus=(path,size,modified,created,valid,now);
+            return valid;
+        }catch(Exception e)when(e is IOException or UnauthorizedAccessException){modelStatus=null;return false;}
+    }
+    public bool SmartNow=>ModelConfigured&&ModelValidForStatus();
     public bool Enhanced=>Ready && File.Exists(Path.Combine(Bin,"x64","MiroTSF.dll")) && File.Exists(Path.Combine(Bin,"x86","MiroTSF.dll"));
     public string RestartHint()=>PendingHint();
     public string WindowState()=>Enhanced?"独立增强候选框（32 / 64 位应用）":"组件不完整，请重新安装 Miro 拼音";
     public string SmartStatus(){
+        if(ModelConfigured&&!ModelValidForStatus())return "智能模式模型缺失、损坏或无法读取：请应用设置重新校验。";
         if(!SmartNow)return "轻量模式或其他方案：使用原有输入功能。";
         if(!File.Exists(Safe(Lexicon)))return "智能模式：应用设置后生成新版智能索引。";
         if(!Enhanced)return "智能模式：兼容排序。请修复 Miro 组件。";
@@ -28,12 +50,13 @@ public sealed partial class Manager {
         var count=File.Exists(dict)?Regex.Matches(File.ReadAllText(dict),@"(?m)^\s*- cn_dicts/(?:personal|miro)_\w+").Count:0;
         var schema=Safe("build/default.yaml");
         var ice=File.Exists(schema)&&File.ReadAllText(schema).Contains("schema: rime_ice");
-        return $"{(running?"运行正常":"未运行")}   ·   {(ice?(SmartNow?"雾凇智能模式":"雾凇轻量模式"):"其他输入方案")}   ·   {WindowState()}   ·   {count} 组扩展词表";
+        return $"{(running?"运行正常":"未运行")}   ·   {(ice?(SmartNow?"雾凇智能模式":ModelConfigured?"雾凇智能模式待修复":"雾凇轻量模式"):"其他输入方案")}   ·   {WindowState()}   ·   {count} 组扩展词表";
     }
     public Options ReadCurrent(){
         var o=Load();
         if(!Ready||!File.Exists(Schema))return o;
-        o.Smart=SmartNow;
+        // Keep the requested smart-mode setting enabled when the model needs repair.
+        o.Smart=ModelConfigured;
         var dictionary=Safe("rime_ice.dict.yaml");
         if(File.Exists(dictionary)&&File.Exists(Safe("cn_dicts/miro_microsoft.dict.yaml"))&&Regex.IsMatch(File.ReadAllText(dictionary),@"(?m)^\s*-\s+cn_dicts/miro_microsoft\s*$"))o.Import=true;
         string Read(string name)=>File.Exists(Safe("build/"+name+".yaml"))?File.ReadAllText(Safe("build/"+name+".yaml")):"";

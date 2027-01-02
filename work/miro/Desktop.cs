@@ -103,7 +103,7 @@ internal static class Desktop {
             case "status":
                 manager.Detect();
                 var options=manager.Testing?manager.Load():manager.ReadCurrent();
-                if(!manager.Installed&&!File.Exists(Path.Combine(manager.Root,Manager.Model)))options.Smart=false;
+                if(!manager.Installed)options.Smart=manager.LegacySmartDefault()??File.Exists(Path.Combine(manager.Root,Manager.Model));
                 return new {ready=manager.Testing||!manager.NeedsInstall,current=manager.Current(),enhanced=manager.Enhanced,version=Manager.DisplayVersion,
                     upgrading=!manager.Testing&&manager.Installed&&manager.Ready&&manager.NeedsInstall,
                     canRestore=manager.CanRestoreLegacy,shared=manager.SharedOffer,updates=manager.ShowUpdates,cached=manager.CachedUpdate(),
@@ -113,7 +113,7 @@ internal static class Desktop {
                     log=File.Exists(manager.Log)?string.Join("\n",File.ReadLines(manager.Log).TakeLast(10).Reverse()):"",
                     backups=Directory.Exists(manager.Backups)?Directory.GetFiles(manager.Backups,"*.zip").Select(Path.GetFileName).OrderDescending().ToArray():Array.Empty<string>()};
             case "install":
-                message=manager.Install(data["settings"]!.Deserialize<Options>()!).GetAwaiter().GetResult();
+                message=manager.Install(data["settings"]!.Deserialize<Options>()!,data["smartOverride"]?.GetValue<bool>()).GetAwaiter().GetResult();
                 manager.LegacyUpgrade=false;
                 break;
             case "restore-legacy":
@@ -149,14 +149,13 @@ internal static class Desktop {
             case "words":
                 var lines=data["words"]!.GetValue<string>().Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
                 if(lines.Any(line=>!Regex.IsMatch(line,@"^[^\t]+\t[a-z]+\t(10|100)$")))throw new InvalidDataException("请使用 Tab 分隔短语、拼音和权重。");
-                if(Words()!=data["original"]!.GetValue<string>())throw new InvalidOperationException("短语已在其他窗口更改，请重新加载。");
-                Directory.CreateDirectory(manager.Root);File.WriteAllLines(manager.Words,lines.Distinct());break;
+                manager.SaveWords(data["original"]!.GetValue<string>(),lines);break;
             case "export":
                 var path=SaveAs("Miro-词库.zip","ZIP|*.zip");
                 if(path!=null)manager.Export(path,data["settings"]!.Deserialize<Options>()!.Groups);else message="已取消导出。";break;
             case "backup":manager.Progress("创建备份","正在压缩并校验当前设置。",null,false);manager.Backup();break;
-            case "restore":manager.Progress("恢复配置","先备份当前设置，再恢复所选备份。",null,false);manager.Restore(Path.Combine(manager.Backups,Path.GetFileName(data["name"]!.GetValue<string>())));break;
-            case "reset":manager.Progress("恢复初始配置","正在备份当前配置。",null,false);manager.Unmanage();break;
+            case "restore":manager.Progress("恢复配置","先备份当前设置，再恢复所选备份。",null,false);message=manager.Restore(Path.Combine(manager.Backups,Path.GetFileName(data["name"]!.GetValue<string>())));break;
+            case "reset":manager.Progress("恢复初始配置","正在备份当前配置。",null,false);message=manager.Unmanage();break;
             case "reload":manager.Progress("重新加载输入法","正在编译词典。",null,false);manager.Deploy();break;
             case "folder":Manager.Open(manager.Root);break;
             case "update":manager.Update().GetAwaiter().GetResult();break;

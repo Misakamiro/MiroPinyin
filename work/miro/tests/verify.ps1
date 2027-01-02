@@ -130,6 +130,7 @@ Invoke-Check 'limited spelling search' { Run-Py @($suite,'--isolated','--skip-se
 Invoke-Check 'unmarked terms' { Run-Py @($suite,'--isolated','--unmarked') }
 Invoke-Check 'model memory' { Run-Py @("$PSScriptRoot/model_learning.py") }
 Invoke-Check 'correction votes' { Run-Py @("$PSScriptRoot/correction_votes.py") }
+Invoke-Check 'host-confirmed learning' { Run-Py @("$PSScriptRoot/host_learning.py") }
 Invoke-Check 'personal pairs' { Run-Py @("$PSScriptRoot/personal_pairs.py") }
 Invoke-Check 'spelling memory' {
     Run-Py @($suite,'--isolated','--relearn')

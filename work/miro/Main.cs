@@ -188,13 +188,13 @@ partial class MainWindow:Window {
             break;
         case 4:
             Info("本机收藏和置顶，使用雾凇组件时生效。每行：短语、拼音编码、权重，使用 Tab 分隔。普通收藏填 10，置顶填 100。");
-            var words=new TextBox{Text=File.Exists(m.Words)?File.ReadAllText(m.Words):"",AcceptsTab=true,AcceptsReturn=true,Height=260,Padding=new Thickness(12),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto};
-            var oldWords=words.Text;body.Children.Add(words);
+            var oldWords=File.Exists(m.Words)?File.ReadAllText(m.Words):"";
+            var words=new TextBox{Text=oldWords,AcceptsTab=true,AcceptsReturn=true,Height=260,Padding=new Thickness(12),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto};
+            body.Children.Add(words);
             Actions(Btn("保存个人词条",()=>{
                 var lines=words.Text.Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
                 if(lines.Any(l=>!Regex.IsMatch(l,@"^[^\t]+\t[a-z]+\t(10|100)$")))throw new Exception("格式不正确，请检查分隔符和权重。");
-                if((File.Exists(m.Words)?File.ReadAllText(m.Words):"")!=oldWords)throw new Exception("收藏已变化，请重新打开本页。");
-                Directory.CreateDirectory(m.Root);File.WriteAllLines(m.Words,lines.Distinct());Page();return Task.CompletedTask;},true));
+                m.SaveWords(oldWords,lines.Distinct());Page();return Task.CompletedTask;},true));
             H("内置快捷输入");Info(";jc  检查项目     ;yh  优化需求     ;cs  测试要求\nrq  日期     sj  时间     xq  星期     R12345  金额大写\ncC256*144  数学计算");
             break;
         case 5:
@@ -213,8 +213,8 @@ partial class MainWindow:Window {
             if(Directory.Exists(m.Backups))foreach(var f in Directory.GetFiles(m.Backups,"*.zip").OrderDescending()){
                 Actions(Btn("恢复 "+Path.GetFileNameWithoutExtension(f),async()=>{if(Ask("恢复这份配置？当前状态将先备份。")){await Task.Run(()=>m.Restore(f));o=m.Load();Page();}}));
             }
-            H("停止管理");Info("恢复首次应用前的配置并移除自动任务。个人学习记录保留。");
-            Actions(Btn("恢复初始配置",async()=>{if(Ask("确定恢复并停止自动更新？")){await Task.Run(m.Unmanage);o=m.Load();Page();}}));
+            H("恢复初始配置");Info("恢复初始配置并关闭公共词库自动更新，保留已安装输入法及个人学习记录。");
+            Actions(Btn("恢复初始配置",async()=>{if(Ask("确定恢复初始配置并关闭公共词库自动更新？")){await Task.Run(m.Unmanage);o=m.Load();Page();}}));
             break;
         case 7:
             Info(Title+" · Windows x64\n已内置基础词库。首次下载语言模型需要联网。");
@@ -239,7 +239,7 @@ static class Program {
     [STAThread] public static int Main(string[] args){
         var arg=args.FirstOrDefault();
         try{
-            if(arg=="--register-runtime"||arg=="--revert-runtime")return Manager.RegisterRuntime(arg=="--revert-runtime");
+            if(arg=="--register-runtime"||arg=="--revert-runtime")return Manager.RegisterRuntime(arg=="--revert-runtime",args);
             if(arg=="--disable-shared"||arg=="--restore-shared")return Manager.SharedStartup(arg=="--restore-shared");
             if(arg is "--disable-legacy-task" or "--restore-legacy-task")return Manager.ElevatedLegacyTask(args);
             if(arg=="--verify-software")return Manager.VerifyUpgrade(args);
@@ -254,6 +254,11 @@ static class Program {
                 var dir=Directory.CreateTempSubdirectory("Miro-Test-").FullName;
                 var test=new Manager(dir);var opt=new Options{Smart=false};
                 Manager.TestSoftware(dir);
+                Manager.VerifyRegistrationRecovery();
+                Manager.VerifyMigrationOptions();
+                Manager.VerifyUnmanagedRecovery();
+                Manager.TestConfigRegression();
+                test.TestWordsPersistence();
                 test.Apply(opt).GetAwaiter().GetResult();
                 var snap=test.Backup();opt.Groups.Clear();test.Apply(opt).GetAwaiter().GetResult();
                 test.Restore(snap);

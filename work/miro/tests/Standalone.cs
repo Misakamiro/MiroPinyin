@@ -107,6 +107,9 @@ public sealed partial class Manager {
         if(!Testing||!Enhanced||!Path.GetFileName(Path.GetDirectoryName(Root)!).StartsWith("Miro-Test-"))
             throw new InvalidOperationException("Expected a standalone test bundle");
         TestReleaseFlow().GetAwaiter().GetResult();
+        TestLearningReconciliation();
+        TestRestoreRegression();
+        VerifyLexiconDeduplication();
         TestLegacyTasks();
         TestUnmarkedWords();
         TestConfigReplacement();

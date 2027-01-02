@@ -46,6 +46,10 @@ local function learnPair(env,prior,code,text,selected,spelling,reading)
   if #prior<3 or #text<3 or #text>12 or #code<2 or #code>16 or not code:match('^[a-z]+$') then return end
   local tail=prior:sub(-6)
   if tail==text or not shortHan(tail) or not shortHan(text) then return end
+  -- The short-lived context vote is learning too: don't add it before the
+  -- host has confirmed this commit. Confirmed prior readings can be used
+  -- immediately for presentation without publishing a new vote.
+  if memory.hostDefer(function() learnPair(env,prior,code,text,selected,spelling,reading) end) then return spelling end
   local count,choices=1,selected and 1 or 0
   for i,entry in ipairs(env.recent) do
     if entry.context==prior and entry.code==code then
@@ -378,6 +382,7 @@ function M.init(env)
     file:close()
   end
   env.hook=ctx.commit_notifier:connect(function(context)
+    memory.withHostCommit(context,function()
     local vote,rewrite,retry=env.vote,env.rewrite,env.retry
     local menuHints=env.hints
     env.rewrite,env.retry,env.last=nil,nil,nil
@@ -427,9 +432,12 @@ function M.init(env)
         local elapsed=rewrite and os.time()-rewrite.time
         if whole and rewrite and prior==rewrite.prior and elapsed>=0 and elapsed<=12 and
            lattice.retyped(rewrite.code,raw,cand) then
-          if learnPair(env,prior,rewrite.code,text,false,raw) then
-            memory.remember(rewrite.code,text,true)
+          local function acceptRewrite()
+            if learnPair(env,prior,rewrite.code,text,false,raw) then
+              memory.remember(rewrite.code,text,true)
+            end
           end
+          if not memory.hostDefer(acceptRewrite) then acceptRewrite() end
         end
         local replaced=whole and retry and raw==retry.code and prior==retry.prior and
                        text~=retry.word and cand.type=='miro_retry'
@@ -456,8 +464,10 @@ function M.init(env)
       end
     end
     afterCommit(env,context,prior,text,spelling,false,manual)
+    end)
   end)
   env.focus=ctx.option_update_notifier:connect(function(context,name)
+    memory.hostSignal(context,name)
     if name=="miro_local_context" or name=="ascii_mode" or name=="traditionalization" then
       -- Rime also scores from commit_history, independently of miro_previous.
       context.commit_history:clear()
@@ -664,7 +674,9 @@ function M.func(key,env)
     if idx==num then
       local prior=ctx:get_property('miro_previous')
       env.engine:commit_text(option)
-      afterCommit(env,ctx,prior,option,hintReading(hints,option),true,idx>1)
+      memory.withHostCommit(ctx,function()
+        afterCommit(env,ctx,prior,option,hintReading(hints,option),true,idx>1)
+      end)
       return 1
     end
   end

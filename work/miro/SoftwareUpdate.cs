@@ -12,6 +12,7 @@ namespace Miro;
 public sealed partial class Manager {
     const string Project="Misakamiro/MiroPinyin",Asset="MiroPinyin.exe";
     const long MaxAsset=512L*1024*1024;
+    const string LatestReleaseUrl="https://github.com/"+Project+"/releases/latest";
     internal static string VersionText=>typeof(Manager).Assembly.GetName().Version!.ToString(3);
     internal static readonly bool Preview=typeof(Manager).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .Any(x=>x.Key=="ReleaseChannel"&&x.Value=="preview");
@@ -48,16 +49,23 @@ public sealed partial class Manager {
             throw new InvalidDataException("正式版版本号无效。");
         return v;
     }
-    static Manifest VerifyManifest(byte[] body,byte[] signature,string tag,string? key,bool selfCheck=false,string? current=null) {
+    static Manifest VerifyManifest(byte[] body,byte[] signature,string tag,string? key,bool selfCheck=false,string? current=null,bool allowAnyVersion=false) {
         if(string.IsNullOrEmpty(key))throw new InvalidDataException("此构建未配置发布公钥，无法验证新版。");
         using var verifier=ECDsa.Create();
         verifier.ImportSubjectPublicKeyInfo(Convert.FromBase64String(key),out _);
         if(verifier.KeySize!=256||!verifier.VerifyData(body,signature,HashAlgorithmName.SHA256))throw new InvalidDataException("发布签名不正确，已停止更新。");
         var m=JsonSerializer.Deserialize<Manifest>(body);
-        if(m==null||m.Project!=Project||m.Asset!=Asset||"v"+m.Version!=tag||m.Size is <=0 or > MaxAsset||
-           !Regex.IsMatch(m.Sha256??"",@"\A[0-9a-fA-F]{64}\z")||(selfCheck?m.Version!=VersionText:!CanUpgrade(m.Version,Preview,current)))
+        if(m==null||m.Project!=Project||m.Asset!=Asset||m.Version==null||"v"+m.Version!=tag||m.Size is <=0 or > MaxAsset||
+           !Regex.IsMatch(m.Sha256??"",@"\A[0-9a-fA-F]{64}\z"))
             throw new InvalidDataException("更新清单不匹配或不是较新版本。");
+        ParseVersion(m.Version);
+        if(selfCheck?m.Version!=VersionText:!allowAnyVersion&&!CanUpgrade(m.Version,Preview,current))
+            throw new InvalidDataException("更新清单不是较新版本。");
         return m;
+    }
+    static string ReleasePageUrl(string version){
+        ParseVersion(version);
+        return $"https://github.com/{Project}/releases/tag/v{version}";
     }
     static string DownloadUrl(string version,string name)=>$"https://github.com/{Project}/releases/download/v{version}/{name}";
     async Task<HttpResponseMessage> OpenRelease(string url,CancellationToken token) {
@@ -65,28 +73,55 @@ public sealed partial class Manager {
         req.Headers.UserAgent.ParseAdd("MiroPinyin/"+VersionText);
         return await releaseClient.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,token);
     }
-    async Task<byte[]> SmallFile(string url,int limit,CancellationToken token) {
-        using var response=await OpenRelease(url,token);
+    static void EnsureReleaseSuccess(HttpResponseMessage response) {
+        if(response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests){
+            var retry=response.Headers.RetryAfter;
+            var seconds=retry?.Delta??(retry?.Date is {} date?date-DateTimeOffset.UtcNow:null);
+            string wait=seconds is {} duration&&duration.TotalSeconds>0?
+                $"请在约 {Math.Ceiling(duration.TotalSeconds)} 秒后重试。":"请稍后重试，或前往官方发布页直接下载。";
+            throw new HttpRequestException($"GitHub 暂时拒绝或限制更新请求（HTTP {(int)response.StatusCode}）。"+wait,null,response.StatusCode);
+        }
         response.EnsureSuccessStatusCode();
+    }
+    static async Task<byte[]> ReadSmallResponse(HttpResponseMessage response,int limit,CancellationToken token) {
+        EnsureReleaseSuccess(response);
         await response.Content.LoadIntoBufferAsync(limit,token);
         return await response.Content.ReadAsByteArrayAsync(token);
     }
+    async Task<byte[]> SmallFile(string url,int limit,CancellationToken token) {
+        using var response=await OpenRelease(url,token);
+        if(response.StatusCode==HttpStatusCode.NotFound)throw new HttpRequestException("正式版缺少更新签名附件（HTTP 404），请稍后重试。",null,response.StatusCode);
+        return await ReadSmallResponse(response,limit,token);
+    }
     async Task<object> CheckSoftware(CancellationToken token) {
         available=null;
-        using var response=await OpenRelease($"https://api.github.com/repos/{Project}/releases/latest",token);
-        if(response.StatusCode==HttpStatusCode.NotFound)return new {message="暂未找到可用的正式版。"};
-        response.EnsureSuccessStatusCode();
-        await response.Content.LoadIntoBufferAsync(1024*1024,token);
-        using var doc=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token));
-        var json=doc.RootElement;
-        var tag=json.GetProperty("tag_name").GetString()??"";
-        if(json.GetProperty("draft").GetBoolean()||json.GetProperty("prerelease").GetBoolean()||!tag.StartsWith('v'))return new {message="暂未找到可用的正式版。"};
-        if(!CanUpgrade(tag[1..],Preview,installedVersion))return new {message="当前已是最新版本。"};
-        var body=await SmallFile(DownloadUrl(tag[1..],"release.json"),4096,token);
-        var sig=await SmallFile(DownloadUrl(tag[1..],"release.sig"),128,token);
-        var manifest=VerifyManifest(body,sig,tag,releaseKey,current:installedVersion);
-        var notes=json.GetProperty("body").GetString()??"";
-        notes=notes[..Math.Min(notes.Length,6000)];
+        staged=null;
+        // The public release asset URL avoids the anonymous GitHub REST API
+        // quota. GitHub's latest route excludes drafts and prereleases.
+        using var response=await OpenRelease(LatestReleaseUrl+"/download/release.json",token);
+        if(response.StatusCode==HttpStatusCode.NotFound){
+            // A 404 on an asset alone does not establish that there is no
+            // release; a published release may be missing its update files.
+            using var page=await OpenRelease(LatestReleaseUrl,token);
+            EnsureReleaseSuccess(page);
+            var final=page.RequestMessage?.RequestUri;
+            if(final is {Scheme:"https",Host:"github.com"}&&
+               final.AbsolutePath.TrimEnd('/').Equals("/"+Project+"/releases",StringComparison.OrdinalIgnoreCase))
+                return new {message="暂未找到可用的正式版。"};
+            throw new HttpRequestException("无法找到正式版更新清单（HTTP 404）。请前往官方发布页确认附件是否已发布，稍后重试。",null,HttpStatusCode.NotFound);
+        }
+        var body=await ReadSmallResponse(response,4096,token);
+        var hint=JsonSerializer.Deserialize<Manifest>(body);
+        // The unsigned version is only a strictly validated locator for a
+        // tag-specific signature; never report an update result until verified.
+        if(hint?.Version==null)throw new InvalidDataException("正式版更新清单缺少版本号。");
+        ParseVersion(hint.Version);
+        var tag="v"+hint.Version;
+        var sig=await SmallFile(DownloadUrl(hint.Version,"release.sig"),128,token);
+        var manifest=VerifyManifest(body,sig,tag,releaseKey,current:installedVersion,allowAnyVersion:true);
+        if(!CanUpgrade(manifest.Version,Preview,installedVersion))
+            return new {message=ParseVersion(manifest.Version)<ParseVersion(installedVersion)?"已安装版本高于当前正式版。":"当前已是最新版本。"};
+        string notes="详情请见官方发布说明："+ReleasePageUrl(manifest.Version);
         available=new(manifest,body,sig);
         return new {available=true,version=manifest.Version,size=manifest.Size,notes};
     }
@@ -108,7 +143,7 @@ public sealed partial class Manager {
         try {
             string path=Path.Combine(dir,Asset);
             using var response=await OpenRelease(DownloadUrl(m.Version,m.Asset),token);
-            response.EnsureSuccessStatusCode();
+            EnsureReleaseSuccess(response);
             await using(var src=await response.Content.ReadAsStreamAsync(token))
             await using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072,true)) {
                 byte[] block=new byte[131072];
@@ -153,6 +188,11 @@ public sealed partial class Manager {
             finally{work=null;cancelSoftware?.Dispose();cancelSoftware=null;}
         }
         if(work!=null)throw new InvalidOperationException("正在更新软件。");
+        if(action=="notes"){
+            if(available==null)throw new InvalidOperationException("请先检查更新。");
+            Open(ReleasePageUrl(available.File.Version));
+            return new {ok=true};
+        }
         if(action=="restart"&&staged!=null&&available!=null){
             if(staged!=Path.Combine(Cache,available.File.Version)||LoadCached(available.File.Version)?.File!=available.File)
                 throw new InvalidDataException("下载文件已变化，请重新检查更新。");

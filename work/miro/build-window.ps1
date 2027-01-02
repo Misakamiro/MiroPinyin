@@ -28,7 +28,7 @@ $v=[Version]([xml](Get-Content "$PSScriptRoot/MiroPinyin.csproj" -Raw)).Project.
 $buildId=($v.Major -shl 20) + ($v.Minor -shl 10) + $v.Build
 $cl=$env:CL; $link=$env:LINK
 try {
-    $env:CL="/DMIRO_BUILD=$buildId /I`"$inc`""
+    $env:CL="/DMIRO_BUILD=$buildId /I`"$inc`" /experimental:deterministic /pathmap:`"$((Resolve-Path "$PSScriptRoot/../..").Path)`"=X:\miro"
     foreach($target in 'x64/WeaselServer','x64/WeaselDeployer','x64/WeaselTSF','Win32/WeaselTSF'){
         $arch,$name=$target.Split('/')
         $lib=if($arch -eq 'x64'){'lib64'}else{'lib'}

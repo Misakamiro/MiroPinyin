@@ -22,7 +22,8 @@ public sealed partial class Manager {
         return Path.Combine(ProgramRoot,id);
     }
     static string ActiveDirectory(){
-        using var key=Registry.LocalMachine.OpenSubKey(RuntimeKey);
+        using var hive=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64);
+        using var key=hive.OpenSubKey(RuntimeKey);
         return key?.GetValue("Active") is string id && id!=""?DirectoryFor(id):"";
     }
 
@@ -57,24 +58,76 @@ public sealed partial class Manager {
     }
 
     // Only the elevated copy writes Program Files and machine COM registration.
-    // No caller-provided file paths or user data cross this boundary.
+    // Recovery reads both registry views; Active alone can lag behind COM during
+    // an interrupted registration or pointer update.
+    const string ClassKey=@"Software\Classes\CLSID\"+MiroClass+@"\InprocServer32";
+    sealed record RegistrationView(string Active,string Root,string Dll);
+    sealed record RegistrationState(RegistrationView X86,RegistrationView X64,string Previous,string? Registering);
+    enum RegistrationRecovery { None, Rollback, Conflict }
+    static RegistrationState ReadRegistration(){
+        RegistrationView View(RegistryView view){
+            using var hive=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,view);
+            using var key=hive.OpenSubKey(RuntimeKey);
+            using var cls=hive.OpenSubKey(ClassKey);
+            return new(key?.GetValue("Active") as string??"",key?.GetValue("WeaselRoot") as string??"",
+                cls?.GetValue("") as string??"");
+        }
+        using var machine=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64);
+        using var journal=machine.OpenSubKey(RuntimeKey);
+        return new(View(RegistryView.Registry32),View(RegistryView.Registry64),
+            journal?.GetValue("Previous") as string??"",journal?.GetValue("Registering") as string);
+    }
+    static bool EqualRegistration(string? actual,string? expected)=>
+        string.Equals(actual,expected,StringComparison.OrdinalIgnoreCase);
+    static string RegistrationRoot(string id)=>id==""?"":DirectoryFor(id);
+    static string RegistrationDll(string id,string arch)=>id==""?"":Path.Combine(DirectoryFor(id),arch,"MiroTSF.dll");
+    static bool RegistrationMatches(RegistrationState state,string id){
+        bool Match(RegistrationView view,string arch)=>
+            EqualRegistration(view.Active,id)&&EqualRegistration(view.Root,RegistrationRoot(id))&&
+            EqualRegistration(view.Dll,RegistrationDll(id,arch));
+        return Match(state.X86,"x86")&&Match(state.X64,"x64");
+    }
+    static RegistrationRecovery AssessRegistration(RegistrationState state,string target,string previous){
+        // The caller's expected ids never select arbitrary files. They must agree
+        // with the machine-owned journal and observed component paths before we
+        // allow any privileged rollback.
+        _=DirectoryFor(target);
+        if(previous!="")_=DirectoryFor(previous);
+        if(state.Registering==null&&RegistrationMatches(state,previous))return RegistrationRecovery.None;
+        if(!EqualRegistration(state.Previous,previous)||
+           state.Registering!=null&&!EqualRegistration(state.Registering,target))
+            return RegistrationRecovery.Conflict;
+        bool Either(string actual,string a,string b)=>EqualRegistration(actual,a)||EqualRegistration(actual,b);
+        bool Related(RegistrationView view,string arch)=>
+            Either(view.Active,target,previous)&&
+            Either(view.Root,RegistrationRoot(target),RegistrationRoot(previous))&&
+            (view.Dll==""||Either(view.Dll,RegistrationDll(target,arch),RegistrationDll(previous,arch)));
+        if(!Related(state.X86,"x86")||!Related(state.X64,"x64"))return RegistrationRecovery.Conflict;
+        // Without a Registering marker, require evidence that this target was
+        // involved (the marker is normally cleared only after full registration).
+        if(state.Registering==null&&target!=previous&&
+           !new[]{state.X86.Active,state.X64.Active}.Any(x=>EqualRegistration(x,target))&&
+           !new[]{state.X86.Root,state.X64.Root}.Any(x=>EqualRegistration(x,RegistrationRoot(target)))&&
+           !EqualRegistration(state.X86.Dll,RegistrationDll(target,"x86"))&&
+           !EqualRegistration(state.X64.Dll,RegistrationDll(target,"x64")))
+            return RegistrationRecovery.Conflict;
+        return RegistrationRecovery.Rollback;
+    }
     static void RegisterComponents(string dir,bool remove){
         foreach(var arch in new[]{"x86","x64"}){
             var tool=Path.Combine(Environment.GetFolderPath(arch=="x86"?
                 Environment.SpecialFolder.SystemX86:Environment.SpecialFolder.System),"regsvr32.exe");
             var dll=Path.Combine(dir,arch,"MiroTSF.dll");
             using var hive=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,arch=="x86"?RegistryView.Registry32:RegistryView.Registry64);
-            var cls=@"Software\Classes\CLSID\"+MiroClass+@"\InprocServer32";
-            using(var existing=hive.OpenSubKey(cls)){
-                if(remove&&!string.Equals(existing?.GetValue("") as string,dll,StringComparison.OrdinalIgnoreCase))continue;
+            using(var existing=hive.OpenSubKey(ClassKey)){
+                if(remove&&!EqualRegistration(existing?.GetValue("") as string,dll))continue;
             }
             if(Exec(tool,remove?["/s","/u",dll]:["/s",dll])!=0)
                 throw new IOException("Windows 输入组件注册失败 "+arch);
-            if(!remove){
-                using var check=hive.OpenSubKey(cls);
-                if(!string.Equals(check?.GetValue("") as string,dll,StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("Windows 输入组件未生效 "+arch);
-            }
+            using var check=hive.OpenSubKey(ClassKey);
+            var actual=check?.GetValue("") as string;
+            if(remove?actual!=null:!EqualRegistration(actual,dll))
+                throw new IOException("Windows 输入组件注册状态未生效 "+arch);
         }
     }
     static void PointTo(string id){
@@ -94,24 +147,37 @@ public sealed partial class Manager {
         if(previous=="")RegisterComponents(DirectoryFor(attempted),true);
         else RegisterComponents(DirectoryFor(previous),false);
         PointTo(previous);
+        if(!RegistrationMatches(ReadRegistration(),previous))
+            throw new IOException("两种位数的输入组件恢复状态不一致。");
     }
-    internal static int RegisterRuntime(bool rollback){
+    internal static int RegisterRuntime(bool rollback,string[] args){
         if(!Environment.Is64BitProcess||!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))return 2;
         using var gate=new Mutex(true,@"Global\MiroPinyin.Register",out var own);
         if(!own)return 3;
         try{
-            using var key=Registry.LocalMachine.CreateSubKey(RuntimeKey);
-            string old=key.GetValue("Active") as string??"";
-            if(key.GetValue("Registering") is string interrupted){
-                old=key.GetValue("Previous") as string??"";
+            using var hive=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64);
+            using var key=hive.CreateSubKey(RuntimeKey);
+            if(rollback){
+                if(args.Length!=3)return 4;
+                string target=args[1],previous=args[2]=="-"?"":args[2];
+                var decision=AssessRegistration(ReadRegistration(),target,previous);
+                if(decision==RegistrationRecovery.Conflict)return 4;
+                if(decision==RegistrationRecovery.Rollback){
+                    RestoreRegistration(previous,target);
+                    key.DeleteValue("Registering",false);
+                    key.Flush();
+                }
+                return 0;
+            }
+            if(args.Length!=1)return 4;
+            var state=ReadRegistration();
+            string old=state.X64.Active;
+            if(state.Registering is string interrupted){
+                old=state.Previous;
+                if(AssessRegistration(state,interrupted,old)!=RegistrationRecovery.Rollback)return 4;
                 RestoreRegistration(old,interrupted);
                 key.DeleteValue("Registering");
-                if(rollback)return 0;
-            }
-            if(rollback){
-                if(old!=RuntimeId)return 4;
-                RestoreRegistration(key.GetValue("Previous") as string??"",old);
-                return 0;
+                key.Flush();
             }
             if(old!=""&&ParseVersion(old.Split('-')[0])>ParseVersion(VersionText))return 5;
             string dest=DirectoryFor(RuntimeId);
@@ -127,20 +193,52 @@ public sealed partial class Manager {
             using(var pack=Resource())VerifyRuntime(dest,Text(pack,"runtime.json"));
             key.SetValue("Previous",old);
             key.SetValue("Registering",RuntimeId);
+            key.Flush();
             try{
                 RegisterComponents(dest,false);
                 PointTo(RuntimeId);
+                if(!RegistrationMatches(ReadRegistration(),RuntimeId))
+                    throw new IOException("两种位数的输入组件注册结果不一致。");
             }catch{
                 RestoreRegistration(old,RuntimeId);
                 key.DeleteValue("Registering");
+                key.Flush();
                 throw;
             }
             key.DeleteValue("Registering");
+            key.Flush();
             return 0;
         }catch(Exception e){
             System.Windows.MessageBox.Show(e.Message,"Miro 拼音");
             return 8;
         }
+    }
+    // Pure state fixtures: no registry writes or input services are involved.
+    internal static void VerifyRegistrationRecovery(){
+        const string a="1.6.1-AAAAAAAAAAAAAAAA",b="1.6.2-BBBBBBBBBBBBBBBB",c="1.6.3-CCCCCCCCCCCCCCCC";
+        RegistrationView View(string pointer,string component,string arch)=>
+            new(pointer,RegistrationRoot(pointer),RegistrationDll(component,arch));
+        RegistrationState State(string pointer32,string dll32,string pointer64,string dll64,string previous,string? marker)=>
+            new(View(pointer32,dll32,"x86"),View(pointer64,dll64,"x64"),previous,marker);
+        void Expect(RegistrationState state,string target,string previous,RegistrationRecovery expected){
+            if(AssessRegistration(state,target,previous)!=expected)
+                throw new InvalidDataException("Registration recovery regression: "+expected);
+        }
+        Expect(State(a,a,a,a,"",null),b,a,RegistrationRecovery.None);
+        Expect(State(a,b,a,a,a,b),b,a,RegistrationRecovery.Rollback); // x86 only
+        Expect(State(b,b,a,b,a,b),b,a,RegistrationRecovery.Rollback); // partial pointer write
+        var pointerMid=State(a,b,a,b,a,b);
+        Expect(pointerMid with {X86=pointerMid.X86 with {Root=RegistrationRoot(b)}},b,a,RegistrationRecovery.Rollback); // root written before pointer
+        Expect(State(a,b,a,a,a,null),b,a,RegistrationRecovery.Rollback); // observed split paths even without marker
+        Expect(State(b,b,b,b,a,null),b,a,RegistrationRecovery.Rollback); // user commit not recorded
+        Expect(State("",b,"","","",b),b,"",RegistrationRecovery.Rollback); // interrupted first install
+        Expect(State(a,a,a,a,a,b),b,a,RegistrationRecovery.Rollback); // marker remains after rollback
+        Expect(State(a,c,a,a,a,b),b,a,RegistrationRecovery.Conflict); // unrelated COM
+        Expect(State(c,c,c,c,b,null),b,a,RegistrationRecovery.Conflict); // later installation
+        Expect(State(a,a,a,a,a,c),b,a,RegistrationRecovery.Conflict); // other transaction
+        Expect(State(a,b,a,a,c,b),b,a,RegistrationRecovery.Conflict); // wrong previous
+        Expect(State(a,a,a,a,a,null),a,a,RegistrationRecovery.None);
+        Expect(State(a,"",a,a,a,a),a,a,RegistrationRecovery.Rollback); // interrupted same-build repair
     }
     static void Elevate(string action){
         using var child=Process.Start(new ProcessStartInfo(Self,action){UseShellExecute=true,Verb="runas"})!;

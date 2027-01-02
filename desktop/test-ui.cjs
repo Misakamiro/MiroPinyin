@@ -23,6 +23,7 @@ require('node:fs').mkdirSync(output,{recursive:true});
     window.operations=[];
     invoke=async(_,args)=>{
       window.operations.push(args.action);
+      if(args.action==='software-notes')return {ok:true};
       if(args.action==='software-install')return {restart:true};
       if(args.action==='software-restart')return {deferred:true};
       throw Error(args.action);
@@ -30,6 +31,9 @@ require('node:fs').mkdirSync(output,{recursive:true});
     state.cached=release={available:true,downloaded:true,version:'1.6.1',size:124000000,notes:'test'};
     draw(6);
   });
+  await page.getByRole('button',{name:'发布说明'}).click();
+  await page.waitForFunction(()=>operations.includes('software-notes'));
+  await page.evaluate(()=>{operations.length=0});
   await page.getByRole('button',{name:'立即更新'}).click();
   await page.getByRole('button',{name:'取消',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>operations),[]);
@@ -44,6 +48,67 @@ require('node:fs').mkdirSync(output,{recursive:true});
   await page.getByText('等待输入结束',{exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(()=>operations),['software-install','software-restart']);
   await page.locator('dialog button').first().click();
+  // The backend clears its offer before a new check; 403 must invalidate
+  // previously rendered install/notes actions and cached-ready wording.
+  await page.evaluate(()=>{
+    window.checks=[];
+    window.previousInvoke=invoke;
+    invoke=async(_,args)=>{
+      checks.push(args.action);
+      if(args.action==='software-check')throw Error('HTTP 403');
+      throw Error('Unexpected stale action: '+args.action);
+    };
+    state.cached=release={available:true,downloaded:true,version:'1.6.3',size:10,notes:'mock cached'};
+    draw(6);
+  });
+  await page.getByRole('button',{name:'检查更新',exact:true}).click();
+  await page.getByText('软件更新未完成',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'关闭',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'立即更新',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'发布说明',exact:true}).count(),0);
+  assert.equal(await page.getByText('新版已准备好，稍后仍可在这里安装。',{exact:true}).count(),0);
+  assert.deepEqual(await page.evaluate(()=>checks),['software-check']);
+  // A successful recheck restores only the new verified offer.
+  await page.evaluate(()=>{invoke=async(_,args)=>{
+    checks.push(args.action);
+    return {available:true,version:'1.6.4',size:50,notes:'verified fixture'};
+  }});
+  await page.getByRole('button',{name:'检查更新',exact:true}).click();
+  await page.getByRole('button',{name:'立即更新',exact:true}).waitFor();
+  assert.match(await page.locator('article p').allTextContents().then(x=>x.join(' ')),/1\.6\.4/);
+  assert.equal(await page.getByText('新版已准备好，稍后仍可在这里安装。',{exact:true}).count(),0);
+
+  await page.evaluate(()=>{invoke=async(_,args)=>{
+    checks.push(args.action);
+    if(args.action==='software-cancel')return {cancelled:true,message:'已取消检查'};
+    return {busy:true,cancelable:true,message:'测试检查'};
+  }});
+  await page.getByRole('button',{name:'检查更新',exact:true}).click();
+  await page.getByRole('button',{name:'取消',exact:true}).click();
+  await page.getByText('已取消',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'关闭',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'立即更新',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'发布说明',exact:true}).count(),0);
+  // A regular status refresh also invalidates a previously verified cache
+  // when the backend no longer reports it, but leaves a fresh feed offer.
+  await page.evaluate(async()=>{
+    const previous=structuredClone(state);
+    invoke=async(_,args)=>{
+      if(args.action==='status')return {...previous,cached:null};
+      throw Error(args.action);
+    };
+    state.cached=release={available:true,downloaded:true,version:'1.6.3',size:10,notes:'cached'};
+    await load(true);
+  });
+  assert.equal(await page.getByRole('button',{name:'立即更新',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'发布说明',exact:true}).count(),0);
+  await page.evaluate(async()=>{
+    release={available:true,version:'1.6.4',size:10,notes:'feed'};
+    await load(true);
+  });
+  assert.equal(await page.getByRole('button',{name:'立即更新',exact:true}).count(),1);
+  await page.evaluate(()=>{invoke=previousInvoke;delete window.previousInvoke;state.cached=release=null;});
+  console.log('PASS failed/cancelled check and missing cached package clear stale actions, verified recheck restores offer');
   await page.evaluate(()=>{state.canRestore=true;state.shared=true;draw(7)});
   await page.getByRole('button',{name:'停用小狼毫全机自启'}).click();
   assert.match(await page.locator('dialog p').textContent(),/所有账户/);
@@ -62,6 +127,27 @@ require('node:fs').mkdirSync(output,{recursive:true});
   await page.locator('#apply').click();
   assert.equal(await page.locator('#apply').textContent(),'应用设置');
   console.log('PASS install entry, update consent, dirty guard, deferred activation and shared startup confirmation');
+  await page.evaluate(()=>{
+    window.installRequests=[];
+    window.beforeLegacyFixture={state:structuredClone(state),settings:structuredClone(settings),words,dirty,smartOverride};
+    const docs=structuredClone(documents());
+    const legacyState={...state,ready:false,upgrading:false,legacy:true,options:{...settings,Smart:true},documents:docs};
+    state=legacyState;settings={...structuredClone(legacyState.options),Documents:structuredClone(docs)};smartOverride=null;draw(0);
+    invoke=async(_,args)=>{
+      if(args.action==='install'){installRequests.push(args.request);return {message:'安装完成'}};
+      if(args.action==='status')return {...legacyState,ready:true,options:{...legacyState.options,Smart:false}};
+      throw Error(args.action);
+    };
+  });
+  await page.locator('label.row').filter({hasText:'智能模式'}).locator('input').uncheck();
+  await page.locator('#apply').click();
+  await page.getByRole('button',{name:'继续',exact:true}).click();
+  await page.getByText('操作完成',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>installRequests.map(x=>[x.settings.Smart,x.smartOverride])),[[false,false]]);
+  await page.locator('dialog button').first().click();
+  await page.evaluate(()=>{invoke=null;({state,settings,words,dirty,smartOverride}=beforeLegacyFixture);delete window.beforeLegacyFixture;draw(0)});
+  console.log('PASS explicit legacy Smart override sent only for installation');
+
   await nav('配置编辑器');
   const editor=page.locator('textarea.editor');
   await editor.fill('customization:\n  test: abc\npatch:\n  style/layout:\n    candidate_spacing: 19\n    custom_key: keep\n');

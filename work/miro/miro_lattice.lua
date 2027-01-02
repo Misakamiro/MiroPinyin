@@ -157,16 +157,22 @@ end
 
 local function lookup(env,key,limit)
   local hit=env.exact[key]
-  if hit and hit.limit>=limit then return hit end
+  if hit and hit.limit>=limit then
+    if #hit<=limit then return hit end
+    return table.move(hit,1,limit,1,{limit=limit})
+  end
   if not hasPrefix(env,key) then return {} end
   local data=env.short and #key<=12 and shortBlock(env.short,fingerprint(key)) or bucket(env,key,false)
-  local res={limit=limit}
+  local res,seen={limit=limit},{}
   local pos=1
   while #res<limit do
     local _,last=data:find("\n"..key..":",pos,true)
     if not last then break end
     local word,weight=data:match("^([^:\n]+):(%d+)[:\n]",last+1)
-    if word then res[#res+1]={word,tonumber(weight)} end
+    if word and not seen[word] then
+      seen[word]=true
+      res[#res+1]={word,tonumber(weight)}
+    end
     pos=last+1
   end
   if not env.count or env.count>=384 then env.exact={} env.count=0 end
@@ -477,8 +483,10 @@ function M.corrections(env,raw)
     local cost=distance(raw,key)
     local block=cost and shortBlock(body,hash)
     if not block then return end
+    local words={}
     for word,weight in block:gmatch("\n"..key..":([^:\n]+):(%d+)") do
-      if #word>=6 then
+      if #word>=6 and not words[word] then
+        words[word]=true
         out[#out+1]={word=word,weight=tonumber(weight),cost=cost,key=key}
       end
     end
@@ -1154,7 +1162,12 @@ end
 local function publicWord(env,key,word)
   if #key>24 then return end
   local block=wordBlock(env,key)
-  local weight=block and block:match("\n"..key..":"..word..":(%d+)\n")
+  if not block then return end
+  local needle="\n"..key..":"..word..":"
+  local weight=block:match(needle.."(%d+)\n")
+  -- Mixed entries carry overall and public weight independently. Never
+  -- use the private frequency as evidence for an invented compound.
+  weight=weight or block:match(needle.."%d+:(%d+)\n")
   return weight and tonumber(weight)
 end
 
@@ -1524,7 +1537,7 @@ local function pairVariant(env,a,b,original)
     local word=entry[1]
     if entry[2]<10000 then break end
     if #word==6 and word~=original and soundOf(word:sub(1,3),a) and soundOf(word:sub(4),b) and
-       publicWord(env,a..b,word) then
+       (publicWord(env,a..b,word) or 0)>=10000 then
       return word
     end
   end
@@ -1541,7 +1554,7 @@ local function fragment(env,a,b,c)
     if alt then return text,alt..text:sub(7) end
     local endWord=lookup(env,c,1)[1]
     if endWord and endWord[2]>=1000000 and #endWord[1]==3 and endWord[1]~=text:sub(7) and
-       publicWord(env,c,endWord[1]) then
+       (publicWord(env,c,endWord[1]) or 0)>=1000000 then
       return text,text:sub(1,6)..endWord[1]
     end
     return text

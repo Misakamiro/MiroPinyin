@@ -5,6 +5,9 @@
 #include <string>
 #include <memory>
 #include <algorithm>
+#include <deque>
+#include <vector>
+#include <functional>
 using TfEditCookie = DWORD;
 constexpr int TF_DEFAULT_SELECTION=0,TF_ES_ASYNCDONTCARE=0,TF_ES_READWRITE=6,TF_ES_SYNC=1,TF_ES_READ=2;
 constexpr int TF_ANCHOR_START=0,TF_ANCHOR_END=1,TF_AE_NONE=0,TF_GTP_INCL_TEXT=1;
@@ -33,11 +36,12 @@ template<class T> struct com_ptr {
 };
 struct ITfRange : Ref {
   std::wstring text;
-  bool failWrite=false, failRead=false, selected=false, moved=false;
+  bool failWrite=false, failRead=false, selected=false, moved=false, append=false;
+  int writes=0;
   LONG shift=0; ULONG read=0;
   HRESULT SetText(DWORD,int,const wchar_t* s,LONG n){
     if(failWrite)return E_FAIL;
-    text.assign(s,n);return S_OK;
+    ++writes;if(append)text.append(s,n);else text.assign(s,n);return S_OK;
   }
   HRESULT IsEmpty(DWORD,BOOL* result){*result=!selected;return S_OK;}
   HRESULT Collapse(DWORD,int){return S_OK;}
@@ -94,14 +98,16 @@ struct ITfContext : Ref {
     *result=editResult;
     return refused?E_FAIL:S_OK;
   }
-  CEditSession* callback=nullptr;
+  std::deque<CEditSession*> callbacks;
   HRESULT RequestEditSession(int,CEditSession* action,int,HRESULT* result){
     if(refused)return E_FAIL;
-    if(delayed){action->AddRef();callback=action;*result=TF_S_ASYNC;}
+    if(delayed||editResult==TF_S_ASYNC){action->AddRef();callbacks.push_back(action);*result=TF_S_ASYNC;}
+    else if(editResult!=S_OK)*result=editResult;
     else *result=action->DoEditSession(1);
     return S_OK;
   }
-  void complete(){callback->DoEditSession(1);callback->Release();callback=nullptr;}
+  void complete(){auto callback=callbacks.front();callbacks.pop_front();callback->DoEditSession(1);callback->Release();}
+  ~ITfContext(){while(!callbacks.empty()){callbacks.front()->Release();callbacks.pop_front();}}
   HRESULT GetSelection(DWORD,int,int,TF_SELECTION* sel,ULONG* n){
     if(noSelection)return E_FAIL;
     sel->range=&range;sel->style.fInterimChar=interim;range.AddRef();*n=1;return S_OK;
@@ -113,20 +119,26 @@ struct WeaselTSF:Ref {
   com_ptr<ITfContext> _pEditSessionContext;
   BOOL _async_edit=FALSE;
   void _UpdateComposition(com_ptr<ITfContext>);
+  std::vector<std::wstring> applied;
+  HRESULT _ApplyCompositionResponse(TfEditCookie,ITfContext*,std::wstring& response){applied.push_back(response);return S_OK;}
   ITfComposition* _pComposition=nullptr;
   bool _IsComposing()const{return _pComposition!=nullptr;}
   void _EndComposition(ITfContext*,bool){_pComposition=nullptr;}
-  BOOL _InsertText(com_ptr<ITfContext>,const std::wstring&);
+  BOOL _InsertText(com_ptr<ITfContext>,const std::wstring&,DWORD commitId=0);
   STDMETHODIMP OnEndEdit(ITfContext*,TfEditCookie,ITfEditRecord*);
   void MiroUnadvise(){}
   struct{
+    std::wstring response=L"action=status\n.\n";
+    bool GetResponseData(const std::function<bool(LPWSTR,DWORD)>& fn){return fn(response.data(),static_cast<DWORD>(response.size()));}
     int clears=0,erased=0;
+    std::vector<DWORD> commits;
+    void ConfirmCommit(DWORD id){commits.push_back(id);}
     void FocusOut(){++clears;}
     void ConfirmErase(DWORD size){erased+=size;}
   }m_client;
 #include "context-state.inc"
 };
-static bool MiroTextScope(ITfContext* c,TfEditCookie,HWND h){return c&&h&&c->allowed;}
+static bool MiroTextScope(ITfContext* c,TfEditCookie,HWND h){return c&&h&&h==focus&&c->allowed&&!c->noSelection;}
 #include "context-code.inc"
 int failures=0;
 static void expect(bool ok,const char* name){
@@ -209,7 +221,8 @@ int main(){
     if(mode==3){host.range.failWrite=true;host.complete();expect(ok&&ts.m_client.clears==1,"async rejection");continue;}
     if(mode==4){
       ts._ResetMiroContext();ts._miroFocus=focus;ts._miroContext=&host;
-      host.range.failWrite=true;host.complete();expect(ts.m_client.clears==1,"late callback ignored");continue;
+      host.range.failWrite=false;host.range.text=L"unchanged";
+      host.complete();expect(ts.m_client.clears==1&&host.range.text==L"unchanged"&&!host.range.writes,"late callback ignored before SetText");continue;
     }
     ITfEditRecord ev;ev.changes.range=&host.range;
     if(mode==12||mode==13){
@@ -244,6 +257,67 @@ int main(){
     host.range.text=L"其他文字";ts.OnEndEdit(&host,1,&ev);
     expect(ts.m_client.clears==1,"caret moved or replaced");
   }
-  if(!failures)puts("PASS same caret, changed text, denied scope, read failures, async and refused edits, selection release, verified deletion");
+  // Commit acknowledgements are emitted only after the retained edit session
+  // successfully writes and verifies the same eligible field, not on enqueue.
+  for(int mode=0;mode<6;++mode){
+    ITfContext host;ITfComposition composition;composition.range=&host.range;
+    WeaselTSF ts;ts._pComposition=&composition;ts._miroFocus=focus;ts._miroContext=&host;
+    host.delayed=true;
+    expect(ts._InsertText(&host,L"\u7532",101)&&ts.m_client.commits.empty(),"no ACK while pending");
+    if(mode==0){
+      host.range.append=true;
+      expect(ts._InsertText(&host,L"\u4e59",102),"second same-field queued commit");
+      host.complete();host.complete();
+      expect(host.range.text==L"\u7532\u4e59"&&host.range.writes==2&&ts.m_client.commits==std::vector<DWORD>{101,102},"both rapid same-field commits written and ACKed in order");
+    }else if(mode==1){
+      host.allowed=false;
+      host.complete();
+      expect(host.range.writes==0&&ts.m_client.commits.empty(),"changed scope before callback never writes or ACKs");
+    }else if(mode==2){
+      host.range.failWrite=true;host.complete();
+      expect(host.range.writes==0&&ts.m_client.commits.empty(),"rejected host edit never ACKs");
+    }else if(mode==3){
+      host.range.text=L"unchanged";ts._ResetMiroContext();
+      host.complete();expect(host.range.text==L"unchanged"&&ts.m_client.commits.empty(),"focus-boundary callback ignored");
+    }else if(mode==4){
+      // A synchronous scope read may be temporarily unavailable. Clear
+      // learning, but permit the ordinary queued edit if callback scope matches.
+      expect(!ts.MiroVerifyScope(&host),"unconfirmed scope cannot retain local context");
+      ts._ResetMiroContext(false);host.complete();host.complete();
+      expect(host.range.writes==1&&ts.m_client.commits.empty(),"valid write survives fail-closed learning preflight");
+    }else{
+      ITfEditRecord ev;ev.changed=false;ev.text=false;host.allowed=false;
+      ts.OnEndEdit(&host,1,&ev);host.complete();
+      expect(!ts._miroFocus&&host.range.writes==0&&ts.m_client.commits.empty(),"property-only scope transition invalidates pending edit");
+    }
+  }
+  for(int readable=0;readable<=1;++readable){
+    ITfContext host;ITfComposition composition;composition.range=&host.range;
+    WeaselTSF ts;ts._pComposition=&composition;host.delayed=true;host.allowed=false;
+    expect(ts._InsertText(&host,L"ordinary",201),"queue ordinary untracked text");
+    host.allowed=readable!=0;host.complete();
+    expect(host.range.text==L"ordinary"&&host.range.writes==1&&ts.m_client.commits.empty()&&!ts._miroPendingWrites,"untracked ordinary text survives scope readability change without ACK");
+  }
+  for(int mode=0;mode<3;++mode){
+    ITfContext host;WeaselTSF ts;host.delayed=true;
+    ts._miroFocus=focus;ts._miroContext=&host;
+    const std::wstring first=L"action=commit\ncommit=first\n.\n",second=L"action=commit\ncommit=second\n.\n";
+    ts.m_client.response=first;ts._UpdateComposition(&host);
+    if(mode==0){
+      ts.m_client.response=second;ts._UpdateComposition(&host);
+      ts.m_client.response=L"unrelated ACK/IPC bytes";
+      host.complete();host.complete();
+      expect(ts.applied==std::vector<std::wstring>{first,second},"queued outer edits retain their own responses despite overwritten pipe buffer");
+    }else if(mode==1){
+      ITfContext other;other.delayed=true;
+      ts.m_client.response=second;ts._UpdateComposition(&other);
+      host.complete();other.complete();
+      expect(ts.applied==std::vector<std::wstring>{second},"outer callback from previous context ignored");
+    }else{
+      host.allowed=false;host.complete();
+      expect(ts.applied.empty(),"outer snapshot cannot apply after scope becomes sensitive");
+    }
+  }
+  if(!failures)puts("PASS same caret, changed text, denied scope, read failures, async and refused edits, selection release, verified deletion, scope transitions, queued commits and ACKs, bound response snapshots");
   return failures!=0;
 }

@@ -165,10 +165,11 @@ public sealed partial class Manager {
         output.BaseStream.Position=output.BaseStream.Length;
     }
 
+    sealed record LexicalRow(string Key,string Word,string Code,int Weight,bool Public);
     internal void BuildLexicon() {
         var dict=Safe("rime_ice.dict.yaml");
         if(!File.Exists(dict))throw new InvalidDataException("缺少主词典。");
-        var groups=new List<(int Weight,string Row,bool Public)>?[Buckets*2];
+        var groups=new List<LexicalRow>?[Buckets*2];
         int pairs=0;
         var inputs=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var line in File.ReadLines(dict)) {
@@ -176,10 +177,10 @@ public sealed partial class Manager {
             if(!m.Success||!inputs.Add(m.Groups[1].Value))continue;
             var file=Safe(m.Groups[1].Value+".dict.yaml");
             if(!File.Exists(file))continue;
-            bool personal=m.Groups[1].Value.StartsWith("cn_dicts/personal_")||m.Groups[1].Value=="cn_dicts/miro_microsoft";
-            bool baseTable=m.Groups[1].Value=="cn_dicts/base";
+            var name=m.Groups[1].Value.ToLowerInvariant();
+            bool personal=name.StartsWith("cn_dicts/personal_",StringComparison.Ordinal)||name=="cn_dicts/miro_microsoft";
+            bool baseTable=name=="cn_dicts/base";
             const string prefix="cn_dicts/miro_";
-            var name=m.Groups[1].Value;
             bool shared=baseTable||name is "cn_dicts/ext" or "cn_dicts/others" or "cn_dicts/8105" or "cn_dicts/tencent"||
                 name.StartsWith(prefix,StringComparison.Ordinal)&&Groups.ContainsKey(name[prefix.Length..]);
             foreach(var row in File.ReadLines(file,Encoding.UTF8)) {
@@ -192,10 +193,10 @@ public sealed partial class Manager {
                 var key=code.Replace(" ","");
                 int weight=fields.Length>=3&&int.TryParse(fields[2],out var f)?Math.Clamp(f,1,10000000):1;
                 if(baseTable&&fields[0].Length==2)pairs++;
-                if(fields[0].Length>2&&weight<50&&!personal&&!m.Groups[1].Value.Contains("/miro_"))continue;
-                string entry=$"{key}:{fields[0]}:{weight}:{code}\n";
-                (groups[Bucket(key,false)]??=[]).Add((weight,entry,shared));
-                if(key.Length>=4)(groups[Bucket(key,true)]??=[]).Add((weight,entry,shared));
+                if(fields[0].Length>2&&weight<50&&!personal&&!name.Contains("/miro_"))continue;
+                var entry=new LexicalRow(key,fields[0],code,weight,shared);
+                (groups[Bucket(key,false)]??=[]).Add(entry);
+                if(key.Length>=4)(groups[Bucket(key,true)]??=[]).Add(entry);
             }
             Cancel.ThrowIfCancellationRequested();
         }
@@ -210,10 +211,27 @@ public sealed partial class Manager {
                 for(int i=0;i<groups.Length;i++) {
                     offsets[i]=checked((int)output.BaseStream.Position);
                     if(groups[i] is not {} group)continue;
-                    foreach(var entry in group.OrderByDescending(e=>e.Weight).DistinctBy(e=>e.Row)){
-                        var row=Encoding.UTF8.GetBytes(entry.Row);
+                    // Merge identical readings even when source weights differ.
+                    // Keep alternate syllable boundaries in the primary index.
+                    var readings=group.GroupBy(e=>(e.Key,e.Word,e.Code)).Select(g=>new {
+                        g.Key.Key,g.Key.Word,g.Key.Code,Weight=g.Max(e=>e.Weight),
+                        PublicWeight=g.Where(e=>e.Public).Select(e=>e.Weight).DefaultIfEmpty().Max()
+                    }).OrderByDescending(e=>e.Weight).ThenBy(e=>e.Key,StringComparer.Ordinal)
+                      .ThenBy(e=>e.Word,StringComparer.Ordinal).ThenBy(e=>e.Code,StringComparer.Ordinal).ToArray();
+                    foreach(var entry in readings){
+                        var row=Encoding.UTF8.GetBytes($"{entry.Key}:{entry.Word}:{entry.Weight}:{entry.Code}\n");
                         output.Write(row);
-                        if(i<Buckets)shortWords.Add(row,entry.Weight,entry.Public);
+                        if(i<Buckets)shortWords.AddReading(row,entry.Weight);
+                    }
+                    if(i<Buckets){
+                        // The short table has no syllable boundaries. One
+                        // spelling/word gets one candidate and separate public
+                        // corroboration, never a private weight marked public.
+                        var words=readings.GroupBy(e=>(e.Key,e.Word)).Select(g=>new {
+                            g.Key.Key,g.Key.Word,Weight=g.Max(e=>e.Weight),PublicWeight=g.Max(e=>e.PublicWeight)
+                        }).OrderByDescending(e=>e.Weight).ThenBy(e=>e.Key,StringComparer.Ordinal)
+                          .ThenBy(e=>e.Word,StringComparer.Ordinal);
+                        foreach(var entry in words)shortWords.AddWord(entry.Key,entry.Word,entry.Weight,entry.PublicWeight);
                     }
                     groups[i]=null;
                 }
