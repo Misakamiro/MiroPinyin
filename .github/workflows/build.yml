@@ -1,82 +1,12 @@
-name: Windows x64
+name: v1.6.4 Setup guest retest of verified candidate artifact
 on:
   push:
-    branches: ['**']
-    tags: ['v*']
-  pull_request:
-  workflow_dispatch:
+    branches: ['test/windows-v164-setup-retest']
 permissions:
   contents: read
+  actions: read
 jobs:
-  build:
-    runs-on: windows-2022
-    timeout-minutes: 60
-    env:
-      MIRO_UPDATE_PUBLIC_KEY: ${{ vars.MIRO_UPDATE_PUBLIC_KEY }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install pypinyin==0.55.0
-      - name: Test desktop settings
-        shell: pwsh
-        run: |
-          rustup show active-toolchain
-          npm install --no-save --ignore-scripts playwright-core@1.56.1
-          node desktop/test-ui.cjs
-      - name: Check release versions
-        shell: pwsh
-        run: |
-          $version=([xml](Get-Content work/miro/MiroPinyin.csproj -Raw)).Project.PropertyGroup.Version
-          if((Get-Content desktop/tauri.conf.json -Raw|ConvertFrom-Json).version -ne $version){throw 'UI version mismatch'}
-          if($env:GITHUB_REF_TYPE -eq 'tag' -and ($env:GITHUB_REF_NAME -cne "v$version" -or !$env:MIRO_UPDATE_PUBLIC_KEY)){throw 'Invalid release version or missing public key'}
-      - name: Prepare import libraries and extract Boost
-        timeout-minutes: 8
-        shell: pwsh
-        run: ./work/miro/ci/native.ps1 -PrepareOnly
-      - name: Restore compiled Boost libraries
-        id: boost
-        uses: actions/cache@v4
-        with:
-          path: work/full/boost_1_86_0/stage/lib
-          key: boost-1.86-v143-x86-x64-static-${{ hashFiles('work/miro/ci/native.ps1', 'work/miro/ci/extract-boost.py') }}
-      - name: Compile static Boost libraries
-        if: steps.boost.outputs.cache-hit != 'true'
-        timeout-minutes: 15
-        shell: pwsh
-        run: ./work/miro/ci/native.ps1 -BuildOnly
-      - name: Build Windows components and test installer
-        timeout-minutes: 30
-        shell: pwsh
-        run: ./work/miro/build.ps1 -RebuildWindow
-      - name: Verify old protocol client reconnection on isolated private pipe
-        shell: pwsh
-        run: |
-          python -X utf8 work/miro/tests/prepare-legacy-protocol.py
-          if($LASTEXITCODE){throw 'Legacy source fixture failed'}
-          $legacy=(Get-Content -LiteralPath dist/legacy-protocol-ci/source-path.txt -Raw).Trim()
-          ./work/miro/tests/protocol-compat.ps1 -LegacySource $legacy -Source dist/independent-018/src -Boost work/full/boost_1_86_0
-      - name: Verify update manifest
-        shell: pwsh
-        run: ./work/miro/tests/manifest.ps1 -Destination (Resolve-Path dist) -RequireSetup
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MiroPinyin-win-x64
-          if-no-files-found: error
-          path: |
-            dist/MiroPinyin.exe
-            dist/MiroPinyin-Setup.exe
-            dist/SHA256SUMS.txt
   setup_acceptance:
-    # Registry/profile changes occur only on disposable hosted Windows guests.
-    if: github.repository == 'Misakamiro/MiroPinyin'
-    needs: build
     runs-on: windows-2022
     timeout-minutes: 25
     strategy:
@@ -85,77 +15,23 @@ jobs:
         mode: [fresh, upgrade]
     env:
       MIRO_SETUP_ACCEPTANCE: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: MiroPinyin-win-x64
-          path: dist
-      - name: Prepare WebView2 automation for old release
-        if: matrix.mode == 'upgrade'
-        shell: pwsh
-        run: npm install --no-save --ignore-scripts playwright-core@1.56.1
-      - name: Verify real Setup, standard uninstall and no-reboot reinstallation
-        shell: pwsh
-        run: ./work/miro/tests/setup-guest/run.ps1 -Destination (Resolve-Path dist) -Mode '${{ matrix.mode }}'
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [build, setup_acceptance]
-    runs-on: windows-2022
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: MiroPinyin-win-x64
-          path: dist
-      - name: Sign verified manifest
-        shell: pwsh
-        env:
-          MIRO_UPDATE_SIGNING_KEY: ${{ secrets.MIRO_UPDATE_SIGNING_KEY }}
-          MIRO_UPDATE_PUBLIC_KEY: ${{ vars.MIRO_UPDATE_PUBLIC_KEY }}
-        run: ./work/miro/ci/sign.ps1 -Tag $env:GITHUB_REF_NAME -Directory (Resolve-Path dist) -RequireSetup
-      - name: Publish verified release
-        shell: bash
-        working-directory: dist
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          sha256sum -c SHA256SUMS.txt
-          notes=(--generate-notes)
-          if [[ -f "../docs/releases/$TAG.md" ]]; then notes=(--notes-file "../docs/releases/$TAG.md"); fi
-          gh release create "$TAG" --draft --repo "$GITHUB_REPOSITORY" --verify-tag --title "Miro 拼音 $TAG" "${notes[@]}"
-          gh release upload "$TAG" MiroPinyin.exe MiroPinyin-Setup.exe SHA256SUMS.txt release.json release.sig --repo "$GITHUB_REPOSITORY"
-          gh release download "$TAG" -D verify --repo "$GITHUB_REPOSITORY"
-          for f in MiroPinyin.exe MiroPinyin-Setup.exe SHA256SUMS.txt release.json release.sig; do cmp "$f" "verify/$f"; done
-          gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
-  published_online_acceptance:
-    # This is an actual public signed upgrade, separate from pre-release Setup tests.
-    if: github.repository == 'Misakamiro/MiroPinyin' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [release]
-    runs-on: windows-2022
-    timeout-minutes: 25
-    env:
-      MIRO_SETUP_ACCEPTANCE: '1'
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: MiroPinyin-win-x64
-          path: dist
-      - name: Prepare WebView2 automation
+      - name: Download exact successful build artifact from first candidate
+        shell: pwsh
+        run: |
+          $id=53314776489
+          $run=gh run view $id -R $env:GITHUB_REPOSITORY --json headSha,jobs|ConvertFrom-Json
+          if($LASTEXITCODE -or $run.headSha -cne '5d1c7df3277682a8b8f4e2e5ebd153e685465cfa' -or @($run.jobs|Where-Object {$_.name -eq 'build' -and $_.conclusion -eq 'success'}).Count -ne 1){throw 'Candidate build mismatch'}
+          gh run download $id -R $env:GITHUB_REPOSITORY -n MiroPinyin-win-x64 -D dist
+          if($LASTEXITCODE){throw 'Artifact download failed'}
+      - name: Prepare WebView2 automation for old release
+        if: matrix.mode == 'upgrade'
         shell: pwsh
         run: npm install --no-save --ignore-scripts playwright-core@1.56.1
-      - name: Public signed update from 1.6.0 with real old TIPs still loaded
+      - name: Verify real Setup, uninstall and reinstallation
         shell: pwsh
-        run: ./work/miro/tests/setup-guest/run.ps1 -Destination (Resolve-Path dist) -Mode online
+        run: ./work/miro/tests/setup-guest/run.ps1 -Destination (Resolve-Path dist) -Mode '${{ matrix.mode }}'
