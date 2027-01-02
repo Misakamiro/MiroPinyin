@@ -7,7 +7,7 @@ assert.equal(process.env.GITHUB_REPOSITORY,'Misakamiro/MiroPinyin');
 assert.equal(process.env.MIRO_SETUP_ACCEPTANCE,'1');
 const port=Number(process.argv[2]),version=process.argv[3],mode=process.argv[4],target=process.argv[5];
 assert(Number.isInteger(port)&&port>1024&&port<65536);
-assert(/^\d+\.\d+\.\d+$/.test(target));assert(mode==='online'?version==='1.6.0':mode==='latest'&&version===target);
+assert(/^\d+\.\d+\.\d+$/.test(target));assert(mode==='online'?['1.6.0','1.6.2'].includes(version):mode==='latest'&&version===target);
 (async()=>{
   let browser,page; const until=Date.now()+60000;
   while(!browser&&Date.now()<until){try{browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:2500})}catch{await delay(500)}}
@@ -17,7 +17,7 @@ assert(/^\d+\.\d+\.\d+$/.test(target));assert(mode==='online'?version==='1.6.0':
   try{
     await page.locator('#note').filter({hasText:'设置已加载'}).waitFor();
     await page.locator('nav button[data-page="6"]').click();
-    await page.getByText('当前版本 '+version+' · Windows x64',{exact:true}).waitFor();
+    await page.getByText((mode==='latest'?'当前已安装版本 ':'当前版本 ')+version+' · Windows x64',{exact:true}).waitFor();
     await page.getByRole('button',{name:'检查更新',exact:true}).click();
     if(mode==='latest'){
       await page.getByText('当前已是最新版本。',{exact:true}).waitFor({timeout:75000});

@@ -2,7 +2,13 @@
 
 ## v1.6.4 Setup 与平滑更新
 
-[开发候选验收记录](setup-and-update.md)记录实际本地双位数原生构建、历史协议 1 私有命名管道重连回归、Setup 编译、签名清单、自检及 653 条回归；正式标签和一次性真实 Windows 安装验收独立执行。
+[开发候选及正式验收记录](setup-and-update.md)包含实际本地双位数原生构建、历史协议 1 私有命名管道重连回归、Setup 编译、签名清单、自检及 653 条回归。
+
+- [候选发布门槛](https://github.com/Misakamiro/MiroPinyin/actions/runs/53317767043)：完整构建及两台托管 Windows 实际 Setup fresh、upgrade 验收全部通过，既有 v1.6.0 的 x86/x64 TIP 工厂保持运行时也成功升级；标准卸载与重装保留合成个人数据，无需系统重启。
+- [正式构建与真实 Setup 验收](https://github.com/Misakamiro/MiroPinyin/actions/runs/53319163174)由同名标签从 `2b05b882f95e976c40a89e4b363d188bfd4bdd90` 生成正式不可变 Release。构建、两条真实安装方式、卸载与重装及签名发布已全部通过。公开五附件重新匿名下载，实际核对 P-256 清单签名、两个 EXE 版本/大小/SHA 和静态最新清单。
+- [旧 v1.6.0 在线复测](https://github.com/Misakamiro/MiroPinyin/actions/runs/53319163174/job/165129225402)下载并确认更新后旧管理器未退出，新版未安装。仍遇到旧管理器退出问题的用户建议直接运行 v1.6.4 Setup 一次，已通过实际升级验收。
+
+- [正式 v1.6.2 → v1.6.4 在线复测](https://github.com/Misakamiro/MiroPinyin/actions/runs/53321981303)完整通过：真实旧设置中心签名更新、两种旧 TIP 工厂保持运行、两种 COM 注册及协议 2 新服务、合成收藏和学习数据摘要不变、新设置中心自动重开并正确显示「当前已是最新版本」。
 
 ## v1.6.3 稳定性修复
 

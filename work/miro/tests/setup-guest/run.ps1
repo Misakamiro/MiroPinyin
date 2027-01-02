@@ -133,8 +133,13 @@ function Hold-RealClient([string]$arch,[string]$bin){
 }
 if($Mode -in @('upgrade','online')){
     $official=(New-Item -ItemType Directory -Path "$lab/official").FullName
-    $old="$official/MiroPinyin.exe";$oldHash='335F879EEBD8D96C3365934D3E164ECC35C4059DDD79D1761F469A1F85DE91C4'
-    Invoke-WebRequest 'https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.0/MiroPinyin.exe' -OutFile $old -MaximumRetryCount 2 -RetryIntervalSec 3
+    $old="$official/MiroPinyin.exe"
+    # 1.6.0 has a known old-manager UI exit bug independent of the new server.
+    # Test direct Setup from 1.6.0, and genuine signed online handoff from the
+    # 1.6.2 release (same legacy protocol 1, fixed manager shutdown).
+    if($Mode -eq 'online'){$oldVersion='1.6.2';$oldHash='107CC35CD5C3AD672A8876E06A87214BBC0404DFB7F8FFBC6243E22C249BD6F1'}
+    else{$oldVersion='1.6.0';$oldHash='335F879EEBD8D96C3365934D3E164ECC35C4059DDD79D1761F469A1F85DE91C4'}
+    Invoke-WebRequest "https://github.com/Misakamiro/MiroPinyin/releases/download/v$oldVersion/MiroPinyin.exe" -OutFile $old -MaximumRetryCount 2 -RetryIntervalSec 3
     if((Get-FileHash -LiteralPath $old).Hash -cne $oldHash){throw 'Old public installer digest mismatch'}
     Invoke-Checked $old @('--test') $official 240
     $fixture=(Get-Content "$official/sandbox.txt" -Raw).Trim()
@@ -152,11 +157,11 @@ if($Mode -in @('upgrade','online')){
     do{$uiProcess=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($client.Id) AND Name='MiroUI.exe'"; if($uiProcess){break}; Start-Sleep -Milliseconds 250}while((Get-Date) -lt $until)
     if(!$uiProcess -or @($uiProcess).Count -ne 1){throw 'Expected one old settings child'}
     $ui=Get-Process -Id $uiProcess.ProcessId;$null=$ui.Handle
-    node "$PSScriptRoot/old-install.cjs" $port
+    node "$PSScriptRoot/old-install.cjs" $port $oldVersion
     if($LASTEXITCODE){throw 'Old install UI failed'}
     $ui.Refresh();if(!$ui.HasExited){[void]$ui.CloseMainWindow()}
     if(!$client.WaitForExit(15000) -or $client.ExitCode -ne 0 -or !$ui.WaitForExit(3000) -or $ui.ExitCode -ne 0){throw 'Old manager did not close normally'}
-    $previous=Check-Active '1.6.0' $oldHash 1
+    $previous=Check-Active $oldVersion $oldHash 1
     $words=(Get-FileHash "$data/miro_words.tsv").Hash;$choices=(Get-FileHash "$data/miro_choices.stats").Hash
     $holders=@()
     try{
@@ -173,9 +178,15 @@ if($Mode -in @('upgrade','online')){
             do{$u=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($manager.Id) AND Name='MiroUI.exe'";if($u){break};Start-Sleep -Milliseconds 250}while((Get-Date) -lt $limit)
             if(!$u -or @($u).Count -ne 1){throw 'Expected old settings process'}
             $oldUi=Get-Process -Id $u.ProcessId;$null=$oldUi.Handle
-            node "$PSScriptRoot/online.cjs" $port '1.6.0' 'online' $version
+            node "$PSScriptRoot/online.cjs" $port $oldVersion 'online' $version
             if($LASTEXITCODE){throw 'Old signed update UI failed'}
-            if(!$manager.WaitForExit(20000) -or $manager.ExitCode -ne 0 -or !$oldUi.WaitForExit(3000) -or $oldUi.ExitCode -ne 0){throw 'Old UI/manager did not exit cleanly'}
+            $managerExited=$manager.WaitForExit(30000);$oldUiExited=$oldUi.WaitForExit(3000)
+            if(!$managerExited -or !$oldUiExited -or $manager.ExitCode -ne 0 -or $oldUi.ExitCode -ne 0){
+                $manager.Refresh();$oldUi.Refresh()
+                Write-Host "Old manager exited=$managerExited; window='$($manager.MainWindowTitle)'; old UI exited=$oldUiExited"
+                if($managerExited){Write-Host "Old manager exit=$($manager.ExitCode)"};if($oldUiExited){Write-Host "Old UI exit=$($oldUi.ExitCode)"}
+                throw 'Old UI/manager did not exit cleanly'
+            }
             $id="$version-"+$sha.Substring(0,16);$limit=(Get-Date).AddMinutes(4)
             do{Start-Sleep -Seconds 2;$ok=(Get-ItemProperty $key).Active -eq $id -and !(Test-Path "$home16/activation.json") -and !(Test-Path "$home16/activate-later");if($ok){break}}while((Get-Date) -lt $limit)
             if(!$ok){throw 'Old signed online upgrade did not activate'}
@@ -185,6 +196,7 @@ if($Mode -in @('upgrade','online')){
         foreach($holder in $holders){if($holder.Process.HasExited){throw 'Upgrade closed a real old client'}}
         Check-Preserved $words $choices
         if($Mode -eq 'online'){
+            Write-Host 'PASS genuine signed higher-version installation with held old TIPs and unchanged synthetic user data'
             node "$PSScriptRoot/online.cjs" $port $version 'latest' $version
             if($LASTEXITCODE){throw 'New visible manager or static signed update check failed'}
             Write-Host 'PASS actual old-to-higher signed online update and visible new UI with real old clients still alive'

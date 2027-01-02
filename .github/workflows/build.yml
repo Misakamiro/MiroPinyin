@@ -156,6 +156,6 @@ jobs:
       - name: Prepare WebView2 automation
         shell: pwsh
         run: npm install --no-save --ignore-scripts playwright-core@1.56.1
-      - name: Public signed update from 1.6.0 with real old TIPs still loaded
+      - name: Public signed update from 1.6.2 with real protocol-1 TIPs still loaded
         shell: pwsh
         run: ./work/miro/tests/setup-guest/run.ps1 -Destination (Resolve-Path dist) -Mode online
