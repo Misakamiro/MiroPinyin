@@ -211,7 +211,10 @@ if($Mode -in @('upgrade','online')){
 $info=Get-ItemProperty -LiteralPath $arp
 if($info.UninstallString -notmatch '^"([^\"]+\.exe)"(?:\s|$)'){throw 'Unexpected uninstaller command'}
 $uninstaller=[IO.Path]::GetFullPath($Matches[1]);if(!$uninstaller.StartsWith($wrapper+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Uninstaller outside Setup wrapper'}
-Invoke-Checked $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') $lab 300
+$uninstallLog=Join-Path $lab ('setup-uninstall-'+[Guid]::NewGuid().ToString('N')+'.log')
+$managerProcesses=Get-CimInstance Win32_Process -Filter "Name='MiroPinyin.exe'" -ErrorAction SilentlyContinue
+foreach($managerProcess in $managerProcesses){Write-Host "Manager present before uninstall: PID $($managerProcess.ProcessId), background=$($managerProcess.CommandLine -match '--check-background|--update')"}
+Invoke-Checked $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$uninstallLog+'"')) $lab 300
 if(Test-Path -LiteralPath $arp){throw 'ARP entry survived uninstall'}
 if(Test-Path -LiteralPath $shortcut){throw 'Start menu entry survived uninstall'}
 if(!(Test-Path -LiteralPath "$home16/setup-detached")){throw 'Uninstall did not detach user profile'}
