@@ -3,6 +3,8 @@ const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 const port = Number(process.argv[2]);
+const old = process.argv[3] === "1.6.1";
+assert(old || process.argv[3] === "1.6.2");
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
 assert.equal(process.env.GITHUB_REF, 'refs/heads/test/windows-wanxiang-162');
 assert(Number.isInteger(port) && port > 1024 && port < 65536);
@@ -36,12 +38,23 @@ async function run() {
       await page.locator('dialog').getByRole('button',{name:'关闭',exact:true}).click();
       await page.locator('#status').filter({hasText:'Miro 拼音已安装'}).waitFor();
     }
-    if(await toggle.isChecked())await toggle.click({force:true});
-    await apply('安装 Miro 拼音');
     assert.equal(await toggle.isChecked(),false);
-    console.log('PASS clean installation in lightweight mode');
+    await apply(old?'安装 Miro 拼音':'更新 Miro 拼音');
+    assert.equal(await toggle.isChecked(),false);
+    console.log(old?'PASS clean installation in lightweight mode':'PASS official 1.6.2 upgraded 1.6.1 and preserved lightweight mode');
     await page.getByText('智能模式',{exact:true}).click();
     assert.equal(await toggle.isChecked(),true);
+    if(old){
+      await page.getByRole('button',{name:'应用设置',exact:true}).click();
+      await page.getByRole('heading',{name:'确认操作',exact:true}).waitFor();
+      await page.locator('dialog').getByRole('button',{name:'继续',exact:true}).click();
+      await page.locator('dialog h2').filter({hasText:/^操作(完成|未完成)$/}).waitFor({timeout:480000});
+      const detail=await page.locator('dialog p').innerText();
+      if(!detail.includes('万象模型校验失败'))throw Error('Expected the original verification error');
+      console.log('PASS old release reproduced the reported verification failure');
+      await page.locator('dialog').getByRole('button',{name:'关闭',exact:true}).click();
+      return;
+    }
     await apply('应用设置');
     assert.equal(await toggle.isChecked(),true);
     console.log('PASS UI enabled smart mode with live Wanxiang download');
