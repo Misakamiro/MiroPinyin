@@ -48,7 +48,14 @@ public sealed partial class Manager {
         ["general"]=["综合词组","日常对话、常见搭配与科学技术词汇。"]
     };
     public const string Model="wanxiang-lts-zh-hans.gram";
-    const string ModelHash="8FAF066988A00FDD31E0D80F231E0B8DB8EA78F3412B3214C700FD3EBB53AF0E";
+    const string ModelHash="F524299E34277883F36068EC2CD036BAC91D16656C39F66279C91408AA0A742B";
+    const string LegacyModelHash="8FAF066988A00FDD31E0D80F231E0B8DB8EA78F3412B3214C700FD3EBB53AF0E";
+    const string ModelUrl="https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/"+Model;
+    static bool ValidModel(string file)=>File.Exists(file)&&(new FileInfo(file).Length switch {
+        383997996=>Hash(file)==ModelHash,
+        383924268=>Hash(file)==LegacyModelHash,
+        _=>false
+    });
     const string LegacyTask="MiroPinyin-Dictionaries";
     public static string Self=>Environment.ProcessPath!;
     static readonly HttpClient Net=new(){Timeout=TimeSpan.FromMinutes(20)};
@@ -187,7 +194,7 @@ public sealed partial class Manager {
             if(archive.GetEntry(name)==null&&File.Exists(Safe(name)))File.Delete(Safe(name));
         Deploy();File.Delete(State);Note("已停止维护。");
     }
-    async Task Fetch(string url,string target,HttpClient? client=null){
+    async Task<bool> Fetch(string url,string target,HttpClient? client=null){
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var label=Path.GetFileName(target)==Model+".partial"?"万象模型":Path.GetFileName(target);
         for(int i=0;;i++){
@@ -223,13 +230,27 @@ public sealed partial class Manager {
                     Progress("正在下载 "+label,total>0?$"{f.Length/1048576d:F1} / {total/1048576d:F1} MiB · {rate:F1} MiB/s · {100d*f.Length/total:F0}%":$"{f.Length/1048576d:F1} MiB · {rate:F1} MiB/s",total>0?100d*f.Length/total:null,true);
                 }
                 if(total>0&&f.Length!=total)throw new IOException("下载不完整");
-                return;
+                return resume&&start>0;
             }catch(Exception ex)when(!Cancel.IsCancellationRequested&&ex is HttpRequestException or IOException or OperationCanceledException){
                 var reason=ex is OperationCanceledException?"连续 30 秒未收到数据":ex.Message;
                 if(i>=2)throw new IOException($"{label}下载失败：{reason}。请检查网络后重试。",ex);
                 Progress("正在重试下载",reason+"，即将重新连接。",null,true);
                 await Task.Delay(1200*(i+1),Cancel);
             }
+        }
+    }
+    async Task<string> DownloadModel(HttpClient? client=null){
+        var file=Path.Combine(Home,Model+".partial");
+        if(ValidModel(file))return file;
+        for(int attempt=0;;attempt++){
+            bool resumed=await Fetch(ModelUrl,file,client);
+            Progress("校验万象模型","正在检查下载文件是否完整。",null,true);
+            if(ValidModel(file))return file;
+            File.Delete(file);
+            // A saved prefix may belong to an earlier revision of the same LTS asset.
+            if(!resumed||attempt!=0)
+                throw new InvalidDataException("万象模型校验失败，已保留原配置。请检查软件更新，或使用与本版匹配的模型。");
+            Progress("重新下载万象模型","续传文件校验失败，正在从头下载。",null,true);
         }
     }
     public async Task PrepareBase(string stage){
@@ -343,14 +364,9 @@ public sealed partial class Manager {
                 if(filters.Count>0)cfg["engine/filters/+"]=filters;else cfg.Remove("engine/filters/+");
                 cfg["switches/@2/reset"]=0;cfg["switches/@3/reset"]=o.Emoji?1:0;
                 if(o.Smart){
-                    if(!File.Exists(Safe(Model))||Hash(Safe(Model))!=ModelHash){
-                        var f=Path.Combine(Home,Model+".partial");
+                    if(!ValidModel(Safe(Model))){
                         Progress("准备万象模型","首次启用需要下载约 366 MiB，支持断点续传。",null,true);
-                        if(!File.Exists(f)||Hash(f)!=ModelHash)
-                            await Fetch("https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/"+Model,f);
-                        Progress("校验万象模型","正在检查下载文件是否完整。",null,true);
-                        if(Hash(f)!=ModelHash){File.Delete(f);throw new InvalidDataException("万象模型校验失败，请重新下载。");}
-                        files[Model]=f;
+                        files[Model]=await DownloadModel();
                     }
                     cfg["grammar"]=JsonNode.Parse("""{"language":"wanxiang-lts-zh-hans","collocation_max_length":6,"collocation_min_length":3,"collocation_penalty":-12,"non_collocation_penalty":-6,"weak_collocation_penalty":-100,"rear_penalty":-18}""");
                     cfg["translator/contextual_suggestions"]=true;cfg["translator/max_homophones"]=7;
@@ -423,7 +439,7 @@ public sealed partial class Manager {
                         var staged=f+"."+Guid.NewGuid().ToString("N")+".tmp";
                         try{
                             File.Copy(kv.Value,staged);
-                            if(Hash(staged)!=ModelHash)throw new InvalidDataException("万象模型写入校验失败。");
+                            if(!ValidModel(staged))throw new InvalidDataException("万象模型写入校验失败。");
                             if(File.Exists(f)){
                                 var saved=staged+".previous";
                                 File.Replace(staged,f,saved);

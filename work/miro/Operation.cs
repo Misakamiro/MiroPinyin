@@ -72,6 +72,19 @@ public sealed partial class Manager {
             return Task.FromResult(response);
         }
     }
+    sealed class InvalidModelDownload : HttpMessageHandler {
+        internal int Requests;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){
+            bool resume=++Requests==1;
+            if(request.RequestUri?.AbsoluteUri!=ModelUrl||request.Headers.Range?.Ranges.Single().From!=(resume?2L:null))
+                throw new Exception("Wrong model URL or stale range");
+            var response=new HttpResponseMessage(resume?HttpStatusCode.PartialContent:HttpStatusCode.OK){
+                Content=new ByteArrayContent(resume?[3,4]:[1,2,3,4])
+            };
+            if(resume)response.Content.Headers.ContentRange=new(2,3,4);
+            return Task.FromResult(response);
+        }
+    }
     internal void VerifyResume(){
         if(!Testing)throw new InvalidOperationException();
         var file=Path.Combine(Home,"download.test");
@@ -84,5 +97,14 @@ public sealed partial class Manager {
         Fetch("https://example.invalid/model",file,client).GetAwaiter().GetResult();
         if(handler.Requests!=3||!File.ReadAllBytes(file).SequenceEqual(new byte[]{1,2,3,4}))throw new Exception("Valid resume failed");
         File.Delete(file);
+
+        var partial=Path.Combine(Home,Model+".partial");
+        File.WriteAllBytes(partial,[1,2]);
+        using var invalid=new InvalidModelDownload();
+        using var http=new HttpClient(invalid);
+        try{DownloadModel(http).GetAwaiter().GetResult();throw new Exception("Corrupt model accepted");}
+        catch(InvalidDataException e)when(e.Message.Contains("万象模型校验失败")){}
+        if(invalid.Requests!=2||File.Exists(partial))throw new Exception("Stale model was not retried cleanly");
+        File.AppendAllText("check.log","PASS Wanxiang stale resume, clean retry and corrupt download rejection\n");
     }
 }
