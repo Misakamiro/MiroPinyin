@@ -291,10 +291,11 @@ static class Program {
                 if(File.ReadAllLines(memory).Length!=1||File.ReadAllText(memory).Contains("测试"))throw new Exception("Miro preferences remained");
                 using(var backup=System.IO.Compression.ZipFile.OpenRead(beforeClear))if(backup.GetEntry("miro_choices.stats")!=null)throw new Exception("Preferences included in backup");
                 if(!string.IsNullOrEmpty(model)){
-                    File.Copy(model,Path.Combine(test.Root,Manager.Model));
+                    File.Copy(model,Path.Combine(test.Home,Manager.Model+".partial"));
                     opt.Smart=true;opt.Groups=Manager.Groups.Keys.ToList();
                     test.Apply(opt).GetAwaiter().GetResult();
                     test.Apply(opt).GetAwaiter().GetResult();
+                    if(File.Exists(Path.Combine(test.Home,Manager.Model+".partial")))throw new Exception("Model cache was not consumed");
                     var smartPatch=Manager.ReadPatch(Path.Combine(test.Root,"rime_ice.custom.yaml"));
                     if(smartPatch["miro/neural"]?.GetValue<bool>()!=true)throw new Exception("Missing smart model request");
                     const string patterns="translator/disable_user_dict_for_patterns/+";

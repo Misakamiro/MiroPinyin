@@ -6,7 +6,7 @@
 
 1.5.0 的组件位于小狼毫程序目录下，水杉重排默认关闭。1.6.0 独立版的组件位于 Miro 拼音程序目录的 `miro-lm` 下，智能模式默认启用本地重排，保留配置中明确设置的 `"miro/neural": false`。轻量模式不加载模型。模型文件缺失或校验失败时沿用原候选顺序。
 
-万象 `wanxiang-lts-zh-hans.gram` 是智能模式按需下载的基础语言模型，来自 [RIME-LMDG](https://github.com/amzxyz/RIME-LMDG/releases/tag/LTS)。它与水杉重排的获取方式和启用条件不同。
+万象 `wanxiang-lts-zh-hans.gram` 是智能模式按需下载的基础语言模型，来自[万象数据仓库的 LTS 发布页](https://github.com/amzxyz/rime-wanxiang-data/releases/tag/LTS)。v1.6.2 校验简体 `.gram` 文件的大小和 SHA-256，兼容已核验的两个版本。已有可用模型会继续使用。请勿将 `.dlm` 或繁体模型改名使用。
 
 ## 模型与运行库
 
