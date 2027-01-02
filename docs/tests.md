@@ -4,7 +4,11 @@
 
 [两轮修复验收记录](audit-fixes-1.6.2.md)记录 1.6.2 基线上的累计修复候选：15 组管理端测试、Edge 界面、真实 librime、653 条固定回归（首选 614、前三 623、候选内 625）、原生 x86/x64 编译、隔离宿主夹具和候选窗测试，以及完整未签名预览包 `--test` 均通过。该记录所列预览包不是 v1.6.3 正式附件。
 
-仍需在一次性 Windows 环境中验证旧 IPC 客户端实际加载时的升级、真实 Office/Electron/浏览器输入框、机器级注册中断恢复以及从低版本实际在线更新。不要将隔离夹具或清单自测等同于这些端到端验收。正式构建和发布由同名标签工作流独立执行。
+- [候选分支 Windows CI](https://github.com/Misakamiro/MiroPinyin/actions/runs/53306479926)完整构建及自检成功；同一提交的[一次性 Windows 实际升级验收](https://github.com/Misakamiro/MiroPinyin/actions/runs/53306955488)从正式 v1.6.2 安装、加载真实 32 位及 64 位旧 TIP 工厂，分别确认旧组件存活时拒绝切换且原注册和服务保持不变。释放客户端后，1.6.3 候选成功安装，两个注册表视图、服务、IPC 协议 2、两种位数的新 TIP 工厂、合成个人短语和学习记录、用户配置、实际输入探针均通过。
+- [正式标签构建与签名发布](https://github.com/Misakamiro/MiroPinyin/actions/runs/53307962992)从 `63c7e054cea96f03513a7cd5095c23cfa6111b04` 生成 [v1.6.3 不可变 Release](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.3)。匿名重新下载四个附件，实际验证 P-256 签名、程序版本、大小和摘要、`SHA256SUMS.txt` 及 `latest/download/release.json`。正式 EXE 为 124,680,133 字节，SHA-256 `616ae7376cfffbbd069da8b35f442b30061c8cf51b3fdfa5fb13811a890cf803`。
+- [正式版在线升级验收](https://github.com/Misakamiro/MiroPinyin/actions/runs/53308170215)在另一台干净的 GitHub 托管 Windows 安装公开 v1.6.2；用真实设置中心检查更新，发现并确认下载签名的正式 v1.6.3，旧管理器和设置窗口正常退出，验证新组件在两种注册表视图注册、服务协议 2、安装文件 SHA-256 和合成用户数据、配置不变；新正式版再次检查更新，经公开静态签名清单正确显示「当前已是最新版本」。这一轮是真正的低版本到更高正式版本在线安装，不是测试版转同号正式版。
+
+仍需单独验证真实 Office/Electron/浏览器输入框的焦点和 InputScope 切换、机器级注册中断恢复。实际 TIP 工厂、真实引擎探针和隔离夹具不等于这些真实应用操作。
 
 ## v1.6.2 万象模型下载与校验
 

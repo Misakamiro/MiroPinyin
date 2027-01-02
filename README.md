@@ -92,7 +92,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\wanxiang-lts-zh-hans.gram
 Get-FileHash -Algorithm SHA256 .\MiroPinyin.exe
 ```
 
-每个版本的文件大小和 SHA-256 也记录在该版本的 `release.json` 中。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。更新清单签名不等同于 Windows Authenticode 文件签名。
+本次 [v1.6.3 正式版](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.3) 的 EXE 共 124,680,133 字节，SHA-256 为 `616ae7376cfffbbd069da8b35f442b30061c8cf51b3fdfa5fb13811a890cf803`。每个版本的文件大小和 SHA-256 也记录在该版本的 `release.json` 中。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。更新清单签名不等同于 Windows Authenticode 文件签名。
 
 ## 开发与验证
 
