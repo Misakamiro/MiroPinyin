@@ -2,17 +2,19 @@
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REPOSITORY -ne 'Misakamiro/MiroPinyin' -or
-   $env:GITHUB_REF -cne 'refs/heads/test/windows-v163-audit-acceptance'){throw 'Disposable GitHub runner required'}
+   $env:GITHUB_REF -cne 'refs/heads/test/windows-v163-signed-update'){throw 'Disposable GitHub runner required'}
 if(!(New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Runner needs Administrator'}
 $home15="$env:LOCALAPPDATA\MiroPinyin"; $home16="$home15\Independent"; $data="$env:APPDATA\MiroPinyin\data"; $legacyData="$env:APPDATA\Rime"; $key='HKLM:\Software\MiroPinyin\Runtime'
 foreach($path in @($home15,$data,$legacyData,$key,'HKCU:\Software\Rime\Weasel',"$env:ProgramFiles\MiroPinyin")){if(Test-Path -LiteralPath $path){throw 'Existing installation; refusing to proceed'}}
 $lab=(New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/miro-v163-acceptance").FullName
 $official=(New-Item -Type Directory -Path "$lab/official").FullName
-$old="$official/MiroPinyin.exe"; $current="$env:RUNNER_TEMP/candidate/MiroPinyin.exe"
+$old="$official/MiroPinyin.exe"
 $oldHash='107CC35CD5C3AD672A8876E06A87214BBC0404DFB7F8FFBC6243E22C249BD6F1'
-$nextHash=(Get-FileHash -LiteralPath $current).Hash
-$expected=((Get-Content "$env:RUNNER_TEMP/candidate/SHA256SUMS.txt" -Raw).Trim() -split '\s+')[0]
-if($nextHash -ne $expected -or (Get-Item $current).VersionInfo.FileVersion -ne '1.6.3.0'){throw 'Candidate identity mismatch'}
+$release=gh api "repos/$env:GITHUB_REPOSITORY/releases/latest"|ConvertFrom-Json
+if($LASTEXITCODE -or !$release.immutable -or $release.draft -or $release.prerelease -or $release.tag_name -ne 'v1.6.3'){throw 'Unexpected latest release'}
+$asset=@($release.assets|Where-Object name -eq 'MiroPinyin.exe')
+if($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[a-fA-F0-9]{64}$'){throw 'Missing release digest'}
+$nextHash=$asset[0].digest.Substring(7).ToUpperInvariant()
 Invoke-WebRequest 'https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.2/MiroPinyin.exe' -OutFile $old -MaximumRetryCount 2 -RetryIntervalSec 3
 if((Get-FileHash -LiteralPath $old).Hash -cne $oldHash -or (Get-Item $old).VersionInfo.FileVersion -ne '1.6.2.0'){throw 'Old release identity mismatch'}
 function Invoke-CheckedProgram([string]$file,[string]$arg,[string]$cwd,[int]$seconds=120){
@@ -59,44 +61,29 @@ function Check-Active([string]$version,[string]$sha,[int]$protocol){
 Test-Installation $old '1.6.2' 'install'
 $previous=Check-Active '1.6.2' $oldHash 1
 $oldWords=(Get-FileHash "$data/miro_words.tsv").Hash; $oldChoices=(Get-FileHash "$data/miro_choices.stats").Hash
-$vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if(!$vs){throw 'Compiler missing'}
-foreach($arch in 'x86','x64'){
-    $platform=if($arch -eq 'x86'){'32'}else{'64'}
-    $env:MIRO_TEST_VC=Join-Path $vs "VC/Auxiliary/Build/vcvars$platform.bat"
-    $env:MIRO_CLIENT_SOURCE=Join-Path $PSScriptRoot 'hold.cpp'; $env:MIRO_CLIENT_OUT="$lab/hold-$arch.exe"; $env:MIRO_CLIENT_OBJ="$lab/hold-$arch.obj"
-    & $env:ComSpec /d /c 'call "%MIRO_TEST_VC%" >nul && cl /nologo /EHsc /MT /W3 /Fe:"%MIRO_CLIENT_OUT%" /Fo:"%MIRO_CLIENT_OBJ%" "%MIRO_CLIENT_SOURCE%" ole32.lib uuid.lib'
-    if($LASTEXITCODE){throw "Could not build $arch holder"}
-}
-function Hold-RealClient([string]$arch,[string]$bin,[string]$name){
-    $dll="$bin\$arch\MiroTSF.dll"; $ready="$lab/$name-ready.txt"; $done="$lab/$name-done.txt"
-    $p=Start-Process -FilePath "$lab/hold-$arch.exe" -ArgumentList @('"'+$dll+'"','"'+$ready+'"','"'+$done+'"') -WindowStyle Hidden -PassThru
-    $until=(Get-Date).AddSeconds(12)
-    while(!(Test-Path -LiteralPath $ready) -and !$p.HasExited -and (Get-Date) -lt $until){Start-Sleep -Milliseconds 100}
-    if(!(Test-Path -LiteralPath $ready) -or $p.HasExited){throw "Real $arch TIP not loaded"}
-    $marker=$null; $id=Split-Path $bin -Leaf
-    if(![Threading.EventWaitHandle]::TryOpenExisting("Local\MiroPinyin.Client.$id",[ref]$marker)){throw 'Real client marker missing'}
-    $marker.Dispose(); Write-Host (Get-Content $ready -Raw).Trim()
-    return @{Process=$p; Done=$done; Id=$id}
-}
-function Release-RealClient($h){
-    Set-Content -LiteralPath $h.Done -Value 'release'; if(!$h.Process.WaitForExit(20000) -or $h.Process.ExitCode -ne 0){throw 'Real TIP holder failed to exit'}
-    $mark=$null; if([Threading.EventWaitHandle]::TryOpenExisting("Local\MiroPinyin.Client.$($h.Id)",[ref]$mark)){$mark.Dispose();throw 'Client marker remained'}
-}
-foreach($arch in 'x86','x64'){
-    $h=Hold-RealClient $arch $previous "old-$arch"
-    try{Test-Installation $current '1.6.3' 'blocked'; $null=Check-Active '1.6.2' $oldHash 1}finally{Release-RealClient $h}
-}
-Test-Installation $current '1.6.3' 'upgrade'
+# Launch the installed OLD version and use only its ordinary update UI.
+$listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0); $listener.Start(); $port=$listener.LocalEndpoint.Port; $listener.Stop()
+$settings=@{WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"; WEBVIEW2_USER_DATA_FOLDER="$lab\OnlineWebView"}
+$client=Start-Process -FilePath "$previous/MiroPinyin.exe" -WorkingDirectory $previous -PassThru -WindowStyle Hidden -Environment $settings
+$until=(Get-Date).AddSeconds(45)
+do{$uiProcess=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($client.Id) AND Name='MiroUI.exe'"; if($uiProcess){break}; Start-Sleep -Milliseconds 250}while((Get-Date) -lt $until)
+if(!$uiProcess -or @($uiProcess).Count -ne 1){throw 'Expected one old settings child'}
+$ui=Get-Process -Id $uiProcess.ProcessId; $null=$ui.Handle; $uiFile=Get-Item -LiteralPath $ui.Path
+node "$PSScriptRoot/upgrade.cjs" $port '1.6.2' 'online'
+if($LASTEXITCODE){throw 'Old stable online update UI failed'}
+if(!$client.WaitForExit(20000) -or $client.ExitCode -ne 0 -or !$ui.WaitForExit(3000) -or $ui.ExitCode -ne 0){throw 'Old manager or UI exited uncleanly'}
+if(Test-Path -LiteralPath $uiFile.Directory.FullName){throw 'Old temporary UI remains'}
+$nextId='1.6.3-'+$nextHash.Substring(0,16)
+$until=(Get-Date).AddMinutes(4)
+do{Start-Sleep -Seconds 2; $done=(Get-ItemProperty $key).Active -eq $nextId -and !(Test-Path "$home16/activation.json") -and !(Test-Path "$home16/activate-later"); if($done){break}}while((Get-Date) -lt $until)
+if(!$done){throw 'Signed update did not become active'}
+if((Get-FileHash "$home16/packages/1.6.3/MiroPinyin.exe").Hash -ne $nextHash){throw 'Staged signed update hash mismatch'}
 $next=Check-Active '1.6.3' $nextHash 2
-if((Get-FileHash "$data/miro_words.tsv").Hash -ne $oldWords -or (Get-FileHash "$data/miro_choices.stats").Hash -ne $oldChoices){throw 'Synthetic words or learning changed during migration'}
+if((Get-FileHash "$data/miro_words.tsv").Hash -ne $oldWords -or (Get-FileHash "$data/miro_choices.stats").Hash -ne $oldChoices){throw 'Synthetic data changed during update'}
 $options=Get-Content "$home16/options.json" -Raw|ConvertFrom-Json
 if($options.Smart -or !$options.Ice -or $options.Days -ne 0 -or $options.Count -ne 7){throw 'User choices changed'}
-if(Test-Path "$home16/activation.json"){throw 'Activation journal remained'}
-foreach($arch in 'x86','x64'){$h=Hold-RealClient $arch $next "new-$arch"; Release-RealClient $h}
-Invoke-CheckedProgram "$next/MiroServer.exe" '/q' $next
-$service=Get-Process MiroServer -ErrorAction SilentlyContinue; if($service -and !$service.WaitForExit(15000)){throw 'Service still active'}
-$probe=[IO.Directory]::CreateTempSubdirectory('Miro-Test-v163-accepted-').FullName
-Copy-Item -LiteralPath $data -Destination "$probe/data" -Recurse
-$env:MIRO_STAGE_DATA="$probe\data"; try{Invoke-CheckedProgram "$next/MiroDeployer.exe" '/probe' $next}finally{$env:MIRO_STAGE_DATA=$null}
-Write-Output 'PASS upgraded runtime actual probe, both client factories, synthetic personal data and options preserved'
+Write-Output 'PASS genuine stable 1.6.2 -> signed public stable 1.6.3, data and options preserved'
+# The new manager is reopened with the inherited WebView2 loopback settings.
+node "$PSScriptRoot/upgrade.cjs" $port '1.6.3' 'latest'
+if($LASTEXITCODE){throw 'New release static update check failed'}
+Write-Output 'PASS new stable UI verified the public latest signed manifest and found no newer release'
