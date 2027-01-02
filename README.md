@@ -2,9 +2,9 @@
 
 Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一个字、一个词或一小段就按空格确认。接着打下一段时，智能模式会结合刚才选中的文字调整候选顺序。
 
-**[下载最新正式版 · MiroPinyin.exe](https://github.com/Misakamiro/MiroPinyin/releases/latest/download/MiroPinyin.exe)** · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/latest) · [安装与恢复](docs/independent-preview.md#用户升级路径) · [文件校验](#下载校验) · [版本记录](CHANGELOG.md)
+**[下载 Windows 安装包 · MiroPinyin-Setup.exe](https://github.com/Misakamiro/MiroPinyin/releases/latest/download/MiroPinyin-Setup.exe)** · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/latest) · [安装与恢复](docs/independent-preview.md#用户升级路径) · [文件校验](#下载校验) · [版本记录](CHANGELOG.md)
 
-**v1.6.3 稳定性与数据保护更新。** 改进跨输入框异步上屏、敏感输入框判断、学习记录与收藏保存、备份回滚、安装迁移、词库索引和软件更新检查。延续 v1.6.2 对新旧万象模型的完整校验与复用支持。[详细变更](docs/releases/v1.6.3.md)。
+**v1.6.4 标准安装与平滑更新。** 新增中文 Setup 安装向导、开始菜单与正常卸载入口，升级不需要常规重启电脑；新版服务兼容经验证的旧输入组件，前台更新若需等待会显示明确状态和重试入口。[详细变更](docs/releases/v1.6.4.md)。
 
 安装包自带输入引擎、单行候选框和 32 位、64 位输入组件。Windows 输入法列表里显示「Miro 拼音」，无需另装小狼毫。今后引擎和候选框随 Miro 一起更新。
 
@@ -12,21 +12,23 @@ Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一�
 
 | 你正在使用的版本 | 操作 |
 | --- | --- |
-| 首次安装 | 打开 `MiroPinyin.exe`，在「概览」点击「安装 Miro 拼音」，按提示授予管理员权限。设置中心需要 WebView2。 |
-| v1.5.0 正式版 | 建议直接下载上方正式版。先保存设置和个人短语，确认或取消尚未上屏的拼音，关闭旧设置中心。保留原小狼毫和用户目录，打开新版，在「概览」点击「安装 Miro 拼音」。 |
-| v1.6.0 正式版或测试版 | 保存设置和个人短语，确认或取消正在输入的拼音，关闭旧设置中心。直接下载最新版本，在「概览」点击「更新 Miro 拼音」。 |
-| v1.6.1 / v1.6.2 正式版或测试版 | 先备份，保存工作并关闭正在使用旧输入组件的应用。打开「更新 → 软件更新 → 检查更新」，或直接下载安装包。若旧版检查更新提示 403，请直接下载。 |
-| v1.6.3 测试版 | 已绑定发布公钥的测试版可检查并安装同号正式版；也可直接下载安装。 |
+| 首次安装 | 下载并打开 `MiroPinyin-Setup.exe`，按向导操作，选择是否启用智能模式，并按提示授予 Windows 管理员权限。设置中心需要 WebView2。 |
+| v1.5.0 及更早的版本 | 保存设置和个人短语、完成正在输入的拼音，关闭旧设置中心，保留原小狼毫和用户目录，运行 Setup 完成迁移。 |
+| v1.6.0 至 v1.6.3 正式版或测试版 | 建议运行一次最新 Setup，转换成带开始菜单和卸载入口的标准安装形式，保留原有配置与词库。之后可直接在「更新 → 软件更新 → 检查更新」操作。也可以先通过旧版的内置更新升级；旧版如出现 403，请直接下载 Setup。 |
 
-**升级到 v1.6.3 前**，请保存工作、确认或取消未上屏的拼音，并关闭加载旧 Miro 输入组件的应用。新版输入服务采用 IPC 协议 2，旧客户端不能与新版服务混用。若管理器提示仍有旧组件占用，请关闭对应应用后重试；升级完成再打开应用。
+**正常升级不需要重启电脑。** 保存工作、确认或取消正在输入的拼音即可。针对已验证的旧 IPC 组件，新版服务兼容普通输入；新客户端专有功能在这些应用自然重新打开时生效。若遇到正在组字或未知不兼容组件，设置中心会提示具体等待原因，保留已校验下载并开放重试入口，不会强制结束应用。
 
-**从 v1.5.0 或 v1.6.0 的更新页升级时**，仍由旧管理器负责退出。若提示无法访问临时文件 `%TEMP%\MiroUI-*\MiroUI.exe`，请及时点「确定」。设置中心重新打开后，在「更新」中核对已安装的最新正式版本，且没有「测试版」字样。若仍是旧版，等更新流程结束后按上表直接安装。遇到签名或文件校验失败，请停止安装，重新下载并[核对文件](#下载校验)。
+从历史版本的更新页升级仍由旧管理器负责退出。若遇到临时文件提示，或旧设置中心未能退出，请先关闭旧设置中心、改用新版 Setup。遇到签名或文件校验失败，不要继续安装，请重新下载并[核对文件](#下载校验)。
 
 安装完成后按 **Win + 空格** 选择「Miro 拼音」。默认使用雾凇拼音，在记事本输入 `nihao`，按空格确认「你好」。设置中心可以关闭。
 
-- **智能模式**会在本机分析读音和前文，默认启用水杉重排。首次使用时可能需要下载约 366 MiB 的万象模型。已有模型通过校验后可以复用。
+- **智能模式**会在本机分析读音和前文，启用后默认使用水杉重排。新安装可在 Setup 中选择，已有设置会保留。首次使用时可能需要下载约 366 MiB 的万象模型。已有模型通过校验后可以复用。
 - **轻量模式**保留全拼、简拼和个人词库。在「概览」关闭「智能模式」即可使用。
-- **软件更新**默认每天检查一次，电脑空闲时下载并校验，确认后安装。也可以打开「更新 → 软件更新 → 检查更新」。若部分应用仍显示旧候选框，保存工作后按提示重新打开对应应用。公共词库可单独设置更新周期。
+- **软件更新**默认每天检查一次，电脑空闲时下载并校验，确认后安装。也可以打开「更新 → 软件更新 → 检查更新」。已打开的应用可继续使用兼容的旧输入组件，重新打开应用即可使用新版客户端功能。公共词库可单独设置更新周期。
+
+### 卸载与数据保留
+
+在 Windows「设置 → 应用 → 已安装的应用」卸载 Miro 拼音。卸载默认保留用户配置、个人词库和学习记录，并停用当前用户的输入法入口、启动与更新任务；其他账户或仍加载的共享组件不会被强行删除。重新安装可恢复保留的数据。
 
 ### 原来的小狼毫怎么办
 
@@ -86,18 +88,18 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\wanxiang-lts-zh-hans.gram
 
 ## 下载校验
 
-从[正式版发布页](https://github.com/Misakamiro/MiroPinyin/releases/latest)下载同一版本的 `MiroPinyin.exe` 和 [SHA256SUMS.txt](https://github.com/Misakamiro/MiroPinyin/releases/latest/download/SHA256SUMS.txt)。在下载目录打开 PowerShell，执行以下命令，将结果与该版本的摘要文件核对。
+从[正式版发布页](https://github.com/Misakamiro/MiroPinyin/releases/latest)下载同一版本的 `MiroPinyin-Setup.exe` 与 [SHA256SUMS.txt](https://github.com/Misakamiro/MiroPinyin/releases/latest/download/SHA256SUMS.txt)。下载目录打开 PowerShell，执行以下命令并核对该版本摘要文件：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\MiroPinyin.exe
+Get-FileHash -Algorithm SHA256 .\MiroPinyin-Setup.exe
 ```
 
-本次 [v1.6.3 正式版](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.3) 的 EXE 共 124,680,133 字节，SHA-256 为 `616ae7376cfffbbd069da8b35f442b30061c8cf51b3fdfa5fb13811a890cf803`。每个版本的文件大小和 SHA-256 也记录在该版本的 `release.json` 中。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。更新清单签名不等同于 Windows Authenticode 文件签名。
+`MiroPinyin.exe` 是内置软件更新兼容附件，普通用户不需要另行下载。两个文件的 SHA-256 均收录在 `SHA256SUMS.txt`，大小与摘要同时记录在签名的 `release.json` 中。更新器使用 `release.sig` 验证 `release.json` 再核对更新程序。分支构建是测试版，摘要与正式版不同；更新清单签名不等同于 Windows Authenticode 文件签名。
 
 ## 开发与验证
 
 Windows 输入组件基于[小狼毫 0.18.0 补丁](work/miro/ci/weasel-0.18.0.patch)和 librime 1.18.0。设置中心使用 Rust 和 Tauri，通过本机管道连接 .NET 管理器。
 
-[构建与发布](docs/build.md) · [回归与性能测试](docs/tests.md) · [Setup 与平滑更新开发候选](docs/setup-and-update.md) · [模型评分时限](docs/independent-preview.md#水杉评分超时后如何恢复) · [模型和许可](docs/model-notice.md)
+[构建与发布](docs/build.md) · [回归与性能测试](docs/tests.md) · [Setup 与平滑更新](docs/setup-and-update.md) · [模型评分时限](docs/independent-preview.md#水杉评分超时后如何恢复) · [模型和许可](docs/model-notice.md)
 
 项目使用 [Rime](https://github.com/rime/librime)、[小狼毫](https://github.com/rime/weasel)、[雾凇拼音](https://github.com/iDvel/rime-ice)、[万象](https://github.com/amzxyz/rime-wanxiang-data)、[水杉](https://github.com/metasequoiaime/chinese-ime-lm) 和 Rose 拼音索引。小狼毫及其修改部分遵循 [GPL-3.0](work/miro/resources/COPYING)。
