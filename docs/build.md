@@ -1,6 +1,6 @@
 # 构建与发布
 
-[v1.6.1 正式版](releases/v1.6.1.md)使用同名标签构建。复现某个版本时请检出对应标签，包括 [v1.6.0](releases/v1.6.0.md) 和 [v1.5.0](releases/v1.5.0.md)。下列本地命令和分支构建均生成测试版，只有正式标签会触发签名与发布。请使用单独的输出目录，保留已核验的正式包。
+[v1.6.2 正式版](releases/v1.6.2.md)使用同名标签构建。复现某个版本时请检出对应标签，包括 [v1.6.1](releases/v1.6.1.md)、[v1.6.0](releases/v1.6.0.md) 和 [v1.5.0](releases/v1.5.0.md)。下列本地命令和分支构建均生成测试版，只有正式标签会触发签名与发布。请使用单独的输出目录，保留已核验的正式包。
 
 ## 测试版本与主分支
 
@@ -59,7 +59,7 @@ gh run view 50855519763 -R Misakamiro/MiroPinyin --log-failed
 
 ## 隔离测试
 
-需要 Edge、Node.js、GitHub CLI 和已准备的本地构建环境。将已校验的万象模型放在 `work/full/wx/wanxiang-lts-zh-hans.gram`，或用 `MIRO_TEST_MODEL` 指定文件。脚本使用 `--test` 生成的 `Miro-Test-*/data` 和同级 `runtime`，逐项核对运行时、Lua 脚本和模型摘要。不要指向日常输入法目录。
+需要 Edge、Node.js、GitHub CLI 和已准备的本地构建环境。将已校验的万象模型放在 `work/full/wx/wanxiang-lts-zh-hans.gram`，或用 `MIRO_TEST_MODEL` 指定文件。模型来源、兼容的两个 SHA-256 和版本说明见[手动安装万象模型](../README.md#手动安装万象模型)。发布前请对照上游最新附件，验证没有预装模型时的真实下载。脚本使用 `--test` 生成的 `Miro-Test-*/data` 和同级 `runtime`，逐项核对运行时、Lua 脚本和模型摘要。不要指向日常输入法目录。
 
 ```powershell
 npm install --prefix dist/ui-test --no-save --ignore-scripts playwright-core@1.56.1

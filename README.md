@@ -2,9 +2,9 @@
 
 Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一个字、一个词或一小段就按空格确认。接着打下一段时，智能模式会结合刚才选中的文字调整候选顺序。
 
-**[下载 v1.6.1 正式版 · MiroPinyin.exe](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.1/MiroPinyin.exe)** · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.1) · [安装与恢复](docs/independent-preview.md#用户升级路径) · [文件校验](#下载校验) · [版本记录](CHANGELOG.md)
+**[下载 v1.6.2 正式版 · MiroPinyin.exe](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.2/MiroPinyin.exe)** · [发布说明](https://github.com/Misakamiro/MiroPinyin/releases/tag/v1.6.2) · [安装与恢复](docs/independent-preview.md#用户升级路径) · [文件校验](#下载校验) · [版本记录](CHANGELOG.md)
 
-**v1.6.1 修复了设置窗口退出时临时文件被占用、更新可能卡住的问题。** 首次换到修复版，建议直接下载上方安装包。
+**v1.6.2 修复了万象模型下载完成后校验失败的问题。** 已有模型可以继续使用。之前遇到报错的用户，请先升级再开启智能模式，也可以[手动安装万象模型](#手动安装万象模型)。
 
 安装包自带输入引擎、单行候选框和 32 位、64 位输入组件。Windows 输入法列表里显示「Miro 拼音」，无需另装小狼毫。今后引擎和候选框随 Miro 一起更新。
 
@@ -14,10 +14,11 @@ Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一�
 | --- | --- |
 | 首次安装 | 打开 `MiroPinyin.exe`，在「概览」点击「安装 Miro 拼音」，按提示授予管理员权限。设置中心需要 WebView2。 |
 | v1.5.0 正式版 | 建议直接下载上方正式版。先保存设置和个人短语，确认或取消尚未上屏的拼音，关闭旧设置中心。保留原小狼毫和用户目录，打开新版，在「概览」点击「安装 Miro 拼音」。 |
-| v1.6.0 正式版或测试版 | 保存设置和个人短语，确认或取消正在输入的拼音。关闭旧设置中心，打开下载的 v1.6.1，在「概览」点击「更新 Miro 拼音」。 |
-| 1.6.1 测试版 | 已绑定发布公钥的测试版可在「更新 → 软件更新」中点击「检查更新」，确认安装同号正式版。也可以直接下载安装。 |
+| v1.6.0 正式版或测试版 | 保存设置和个人短语，确认或取消正在输入的拼音。关闭旧设置中心，打开下载的 v1.6.2，在「概览」点击「更新 Miro 拼音」。 |
+| v1.6.1 正式版或测试版 | 打开「更新 → 软件更新 → 检查更新」，确认安装 v1.6.2。也可以关闭旧设置中心，直接打开上方安装包更新。 |
+| 1.6.2 测试版 | 已绑定发布公钥的测试版可在「更新 → 软件更新」中点击「检查更新」，确认安装同号正式版。也可以直接下载安装。 |
 
-**从旧版更新页升级时**，仍由旧管理器负责退出。若提示无法访问临时文件 `%TEMP%\MiroUI-*\MiroUI.exe`，请及时点「确定」。设置中心重新打开后，在「更新」中核对版本为 1.6.1，且没有「测试版」字样。若仍是旧版，等更新流程结束后按上表直接安装。遇到签名或文件校验失败，请停止安装，重新下载并[核对文件](#下载校验)。
+**从 v1.5.0 或 v1.6.0 的更新页升级时**，仍由旧管理器负责退出。若提示无法访问临时文件 `%TEMP%\MiroUI-*\MiroUI.exe`，请及时点「确定」。设置中心重新打开后，在「更新」中核对版本为 1.6.2，且没有「测试版」字样。若仍是旧版，等更新流程结束后按上表直接安装。遇到签名或文件校验失败，请停止安装，重新下载并[核对文件](#下载校验)。
 
 安装完成后按 **Win + 空格** 选择「Miro 拼音」。默认使用雾凇拼音，在记事本输入 `nihao`，按空格确认「你好」。设置中心可以关闭。
 
@@ -30,6 +31,29 @@ Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一�
 迁移会保留旧版数据，在独立目录准备配置、词库、个人短语和学习记录。安装成功后默认停用当前用户的小狼毫入口和可识别的旧后台。全机启动项需要另行确认。
 
 需要切回时，打开「备份与帮助 → 恢复小狼毫」。独立版新增的词频不会合回旧词库。若旧词库任务未能停用，可在「更新」中选择「修复更新任务」。[数据位置与中断恢复](docs/independent-preview.md#安装位置和恢复) · [v1.5.0 使用指南](docs/guide.md)
+
+## 手动安装万象模型
+
+万象的同名 LTS 文件发生过更新。**遇到「万象模型校验失败」时，请先升级到 v1.6.2**，在「概览」重新开启「雾凇拼音」和「智能模式」，再点「应用设置」。旧版可能已清理校验失败的下载，首次重试需要联网。已有有效模型无需更换。
+
+如果自动下载不方便，可以按以下步骤手动安装。
+
+1. 先用轻量模式安装 Miro 拼音。已安装的用户可直接从下一步开始。
+2. 从[万象官方 LTS 发布页](https://github.com/amzxyz/rime-wanxiang-data/releases/tag/LTS)下载简体文件 [wanxiang-lts-zh-hans.gram](https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram)。请勿使用 `.dlm`、繁体版或压缩包。
+3. 在下载目录打开 PowerShell，运行下方命令，核对文件的 SHA-256。
+4. 按 **Win + R**，输入 `%APPDATA%\MiroPinyin\data` 并回车。将通过校验的文件按原名复制到这个目录。已有同名文件时请先核对它，符合下表就直接复用，避免覆盖。
+5. 打开「概览」，开启「雾凇拼音」和「智能模式」并点击「应用设置」。程序会再次校验文件并部署。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\wanxiang-lts-zh-hans.gram
+```
+
+| v1.6.2 支持的简体模型 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| 上游于 2026 年 12 月 22 日更新 | 383,997,996 | `f524299e34277883f36068ec2cd036bac91d16656c39f66279c91408aa0a742b` |
+| 旧版可继续复用 | 383,924,268 | `8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e` |
+
+摘要不匹配时请勿安装该文件。可先使用轻量模式，检查是否有新版 Miro 拼音。如果官方文件已再次更新，可在 [GitHub Issues](https://github.com/Misakamiro/MiroPinyin/issues) 提供文件大小和 SHA-256，无需上传用户目录或词库。
 
 ## 试试分段输入
 
@@ -60,13 +84,13 @@ Miro 拼音是基于 Rime 的 **Windows x64 中文输入法**。你可以打一�
 
 ## 下载校验
 
-[正式版 EXE](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.1/MiroPinyin.exe) 共 124,601,797 字节。在下载目录打开 PowerShell，执行以下命令，将结果与 [SHA256SUMS.txt](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.1/SHA256SUMS.txt) 核对。
+[正式版 EXE](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.2/MiroPinyin.exe) 共 124,604,357 字节。在下载目录打开 PowerShell，执行以下命令，将结果与 [SHA256SUMS.txt](https://github.com/Misakamiro/MiroPinyin/releases/download/v1.6.2/SHA256SUMS.txt) 核对。
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\MiroPinyin.exe
 ```
 
-v1.6.1 正式版的 SHA-256 为 `a6ccc509596f51745869bbbe062bdcf15ea370cdb8cd534ab34156bb0fdf8efa`。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。
+v1.6.2 正式版的 SHA-256 为 `107cc35cd5c3ad672a8876e06a87214bbc0404dfb7f8ffbc6243e22c249bd6f1`。内置更新器使用 `release.sig` 验证 `release.json`，再核对程序大小和摘要。校验失败时请保留旧版并重新下载。GitHub Actions 分支构建供测试使用，摘要与正式版不同。
 
 ## 开发与验证
 
@@ -74,4 +98,4 @@ Windows 输入组件基于[小狼毫 0.18.0 补丁](work/miro/ci/weasel-0.18.0.p
 
 [构建与发布](docs/build.md) · [回归与性能测试](docs/tests.md) · [模型评分时限](docs/independent-preview.md#水杉评分超时后如何恢复) · [模型和许可](docs/model-notice.md)
 
-项目使用 [Rime](https://github.com/rime/librime)、[小狼毫](https://github.com/rime/weasel)、[雾凇拼音](https://github.com/iDvel/rime-ice)、[万象](https://github.com/amzxyz/RIME-LMDG)、[水杉](https://github.com/metasequoiaime/chinese-ime-lm) 和 Rose 拼音索引。小狼毫及其修改部分遵循 [GPL-3.0](work/miro/resources/COPYING)。
+项目使用 [Rime](https://github.com/rime/librime)、[小狼毫](https://github.com/rime/weasel)、[雾凇拼音](https://github.com/iDvel/rime-ice)、[万象](https://github.com/amzxyz/rime-wanxiang-data)、[水杉](https://github.com/metasequoiaime/chinese-ime-lm) 和 Rose 拼音索引。小狼毫及其修改部分遵循 [GPL-3.0](work/miro/resources/COPYING)。
