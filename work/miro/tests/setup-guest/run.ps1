@@ -21,9 +21,40 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 public static class SetupGuestPath {
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     public static extern uint GetLongPathName(string shortPath,StringBuilder output,uint capacity);
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+    private static extern bool SHGetPathFromIDListW(IntPtr idList,StringBuilder output);
+    [ComImport,Guid("000214F9-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW {
+        [PreserveSig] int GetPath([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder file,int count,IntPtr findData,uint flags);
+        [PreserveSig] int GetIDList(out IntPtr idList);
+        [PreserveSig] int SetIDList(IntPtr idList);
+        [PreserveSig] int GetDescription([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder text,int count);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        [PreserveSig] int GetWorkingDirectory([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder directory,int count);
+        [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+        [PreserveSig] int GetArguments([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder args,int count);
+    }
+    // Native IShellLinkW reads both Unicode and PIDL-backed paths. WScript's
+    // shortcut automation on a non-interactive runner can return an empty path.
+    public static string[] ReadShortcut(string file) {
+        object obj=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+        try {
+            ((IPersistFile)obj).Load(file,0);
+            var link=(IShellLinkW)obj;
+            var target=new StringBuilder(32768); var args=new StringBuilder(32768);
+            link.GetPath(target,target.Capacity,IntPtr.Zero,4);
+            if(target.Length==0)link.GetPath(target,target.Capacity,IntPtr.Zero,0);
+            if(target.Length==0&&link.GetIDList(out IntPtr id)>=0&&id!=IntPtr.Zero){
+                try { SHGetPathFromIDListW(id,target); } finally { Marshal.FreeCoTaskMem(id); }
+            }
+            Marshal.ThrowExceptionForHR(link.GetArguments(args,args.Capacity));
+            return new[]{target.ToString(),args.ToString()};
+        } finally {Marshal.FinalReleaseComObject(obj);}
+    }
 }
 "@
 function Canonical-ExistingPath([string]$path){
@@ -61,11 +92,11 @@ function Check-Active([string]$v,[string]$hash,[int]$protocol){
 function Check-SetupUI {
     $info=Get-ItemProperty -LiteralPath $arp
     if($info.DisplayVersion -ne $version -or !(Test-Path -LiteralPath "$wrapper/MiroPinyin.exe") -or !(Test-Path -LiteralPath $shortcut)){throw 'ARP, launcher or Start menu missing'}
-    $lnk=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-    $actual=Canonical-ExistingPath $lnk.TargetPath
+    $lnk=[SetupGuestPath]::ReadShortcut($shortcut)
+    Write-Host "Native Start menu path: '$($lnk[0])'; arguments '$($lnk[1])'"
+    $actual=Canonical-ExistingPath $lnk[0]
     $expected=Canonical-ExistingPath "$wrapper\MiroPinyin.exe"
-    Write-Host "Start menu target: '$($lnk.TargetPath)' resolved '$actual'; arguments '$($lnk.Arguments)'"
-    if(![string]::Equals($actual,$expected,[StringComparison]::OrdinalIgnoreCase) -or $lnk.Arguments.Trim() -cne '--setup-open' -or (Get-FileHash -LiteralPath $actual).Hash -cne $sha){throw 'Shortcut does not use the exact managed launcher'}
+    if(![string]::Equals($actual,$expected,[StringComparison]::OrdinalIgnoreCase) -or $lnk[1].Trim() -cne '--setup-open' -or (Get-FileHash -LiteralPath $actual).Hash -cne $sha){throw 'Shortcut does not use the exact managed launcher'}
     if(Test-Path -LiteralPath "$home16/setup-detached"){throw 'Installed profile remains detached'}
     if(Test-Path -LiteralPath "$home16/activation.json"){throw 'Activation journal remains'}
     Write-Host 'PASS standard Setup ARP and Start Menu entries'
