@@ -124,6 +124,12 @@ public sealed partial class Manager {
         Note("已卸载当前账户的 Miro 拼音，个人数据和共享输入组件已保留。");
     }
 
+    internal static bool AcquireManagerMutex(Mutex mutex,bool created,bool waitForSetup){
+        if(created)return true;
+        try{return mutex.WaitOne(waitForSetup?TimeSpan.FromSeconds(15):TimeSpan.Zero);}
+        catch(AbandonedMutexException){return true;} // ownership acquired; RecoverActivation checks state
+    }
+
     internal int RunSetupCommand(string[] args,Mutex mutex){
         if(args.Length==0)return 2;
         var action=args[0];
@@ -163,7 +169,11 @@ public sealed partial class Manager {
                 return 0;
             }
             bool? smart=options.Length==0?null:options[0]=="--smart";
-            if(!NeedsInstall){
+            // A same-build Setup repair must not trust Active and file presence
+            // alone: either COM view or the machine registration journal can
+            // still be inconsistent after an interrupted external operation.
+            var registration=ReadRegistration();
+            if(!NeedsInstall&&registration.Registering==null&&RegistrationMatches(registration,RuntimeId)){
                 EnsureIdle();
                 StartCore(Bin);
                 if(CurrentMiroProfile()==0&&Exec(Deployer,"/enable-miro")!=0)
@@ -183,6 +193,25 @@ public sealed partial class Manager {
     }
 
     internal static void TestSetupContracts(){
+        // Reproduce the wrapper -> installed manager handoff: the wrapper
+        // releases ownership but retains its handle while waiting for the
+        // child. The named object remains present, so createdNew is false.
+        string mutexName=@"Local\Miro-Test-manager-"+Guid.NewGuid().ToString("N");
+        using(var wrapper=new Mutex(true,mutexName,out bool created)){
+            if(!created)throw new InvalidDataException("Setup mutex test collision.");
+            bool blocked=Task.Run(()=>{
+                using var contender=new Mutex(true,mutexName,out bool made);
+                bool acquired=AcquireManagerMutex(contender,made,false);
+                if(acquired)contender.ReleaseMutex();
+                return !acquired;
+            }).GetAwaiter().GetResult();
+            if(!blocked)throw new InvalidDataException("Manager mutex admitted a concurrent owner.");
+            wrapper.ReleaseMutex();
+            using var child=new Mutex(true,mutexName,out bool childCreated);
+            if(childCreated||!AcquireManagerMutex(child,childCreated,true))
+                throw new InvalidDataException("Forwarded manager did not acquire released existing mutex.");
+            child.ReleaseMutex();
+        }
         const string root=@"C:\Program Files\MiroPinyin";
         string Quote(string value)=>"\""+value+"\"";
         if(!OwnedSetupStartup(Quote(root+@"\1.6.4-AAAAAAAAAAAAAAAA\MiroServer.exe"),root)||

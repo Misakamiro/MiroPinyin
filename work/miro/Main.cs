@@ -349,8 +349,12 @@ static class Program {
                 File.WriteAllText(Path.Combine(Environment.CurrentDirectory,"sandbox.txt"),dir);
                 return 0;
             }
-            using var mutex=new Mutex(true,@"Local\MiroPinyin.Manager",out var own);
+            using var mutex=new Mutex(true,@"Local\MiroPinyin.Manager",out var created);
             bool setupCommand=arg is "--setup-install" or "--setup-uninstall" or "--setup-open" or "--setup-refresh";
+            // createdNew is not the same as ownership. A forwarding launcher
+            // can release its mutex while keeping a handle open until the
+            // active manager exits; the forwarded child must acquire it.
+            bool own=Manager.AcquireManagerMutex(mutex,created,setupCommand&&arg!="--setup-open");
             if(!own){
                 if(approved&&!backgroundHandoff)MessageBox.Show("另一个设置中心正在运行，更新包已保留。请关闭设置中心后重试。","Miro 拼音");
                 // Installer and uninstaller must never report success if the engine did not run.
