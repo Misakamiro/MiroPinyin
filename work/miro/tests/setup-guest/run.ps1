@@ -196,6 +196,7 @@ if($Mode -in @('upgrade','online')){
         foreach($holder in $holders){if($holder.Process.HasExited){throw 'Upgrade closed a real old client'}}
         Check-Preserved $words $choices
         if($Mode -eq 'online'){
+            Write-Host 'PASS genuine signed higher-version installation with held old TIPs and unchanged synthetic user data'
             node "$PSScriptRoot/online.cjs" $port $version 'latest' $version
             if($LASTEXITCODE){throw 'New visible manager or static signed update check failed'}
             Write-Host 'PASS actual old-to-higher signed online update and visible new UI with real old clients still alive'

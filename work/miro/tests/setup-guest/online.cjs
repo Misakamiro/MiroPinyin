@@ -17,7 +17,7 @@ assert(/^\d+\.\d+\.\d+$/.test(target));assert(mode==='online'?['1.6.0','1.6.2'].
   try{
     await page.locator('#note').filter({hasText:'设置已加载'}).waitFor();
     await page.locator('nav button[data-page="6"]').click();
-    await page.getByText('当前版本 '+version+' · Windows x64',{exact:true}).waitFor();
+    await page.getByText((mode==='latest'?'当前已安装版本 ':'当前版本 ')+version+' · Windows x64',{exact:true}).waitFor();
     await page.getByRole('button',{name:'检查更新',exact:true}).click();
     if(mode==='latest'){
       await page.getByText('当前已是最新版本。',{exact:true}).waitFor({timeout:75000});
