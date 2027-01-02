@@ -11,6 +11,29 @@ $wrapper="$env:LOCALAPPDATA\Programs\MiroPinyin"; $shortcut="$env:APPDATA\Micros
 $arp='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{79E8A74E-037B-4C28-B82E-06D8605D5D31}_is1'
 foreach($path in @($home15,$data,$legacyData,$key,'HKCU:\Software\Rime\Weasel',"$env:ProgramFiles\MiroPinyin",$wrapper,$shortcut,$arp)){if(Test-Path -LiteralPath $path){throw "Existing installation; refusing to proceed: $path"}}
 $lab=(New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/miro-setup-acceptance-$Mode").FullName
+trap {
+    Write-Host $_.ScriptStackTrace
+    if(Test-Path "$home16/updates.log"){Write-Host 'Recent synthetic guest engine log:';Get-Content "$home16/updates.log" -Tail 12}
+    foreach($log in Get-ChildItem -LiteralPath $lab -Filter 'setup*.log' -File -ErrorAction SilentlyContinue){Write-Host "Setup log: $($log.Name)";Get-Content -LiteralPath $log.FullName -Tail 80}
+    break
+}
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class SetupGuestPath {
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    public static extern uint GetLongPathName(string shortPath,StringBuilder output,uint capacity);
+}
+"@
+function Canonical-ExistingPath([string]$path){
+    if([string]::IsNullOrWhiteSpace($path)){throw 'Missing shortcut target'}
+    $absolute=[IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($path))
+    $buf=[Text.StringBuilder]::new(32768)
+    $n=[SetupGuestPath]::GetLongPathName($absolute,$buf,[uint32]$buf.Capacity)
+    if($n -eq 0 -or $n -ge $buf.Capacity){throw "Cannot resolve actual shortcut target $absolute"}
+    return $buf.ToString()
+}
 $destination=(Resolve-Path -LiteralPath $Destination).Path
 $core=Join-Path $destination 'MiroPinyin.exe'; $setup=Join-Path $destination 'MiroPinyin-Setup.exe'
 $version=([version](Get-Item -LiteralPath $core).VersionInfo.FileVersion).ToString(3)
@@ -39,13 +62,17 @@ function Check-SetupUI {
     $info=Get-ItemProperty -LiteralPath $arp
     if($info.DisplayVersion -ne $version -or !(Test-Path -LiteralPath "$wrapper/MiroPinyin.exe") -or !(Test-Path -LiteralPath $shortcut)){throw 'ARP, launcher or Start menu missing'}
     $lnk=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-    if($lnk.TargetPath -ne "$wrapper\MiroPinyin.exe" -or $lnk.Arguments -notmatch '--setup-open'){throw 'Shortcut does not use managed launcher'}
+    $actual=Canonical-ExistingPath $lnk.TargetPath
+    $expected=Canonical-ExistingPath "$wrapper\MiroPinyin.exe"
+    Write-Host "Start menu target: '$($lnk.TargetPath)' resolved '$actual'; arguments '$($lnk.Arguments)'"
+    if(![string]::Equals($actual,$expected,[StringComparison]::OrdinalIgnoreCase) -or $lnk.Arguments.Trim() -cne '--setup-open' -or (Get-FileHash -LiteralPath $actual).Hash -cne $sha){throw 'Shortcut does not use the exact managed launcher'}
     if(Test-Path -LiteralPath "$home16/setup-detached"){throw 'Installed profile remains detached'}
     if(Test-Path -LiteralPath "$home16/activation.json"){throw 'Activation journal remains'}
     Write-Host 'PASS standard Setup ARP and Start Menu entries'
 }
 function Setup-Light {
-    Invoke-Checked $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=""') $lab 420
+    $log=Join-Path $lab ('setup-'+[Guid]::NewGuid().ToString('N')+'.log')
+    Invoke-Checked $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=""',('/LOG="'+$log+'"')) $lab 420
     Check-SetupUI
 }
 function Check-Preserved([string]$words,[string]$choices){
@@ -61,7 +88,7 @@ function Hold-RealClient([string]$arch,[string]$bin){
     $platform=if($arch -eq 'x86'){'32'}else{'64'}
     $env:MIRO_TEST_VC=Join-Path $vs "VC/Auxiliary/Build/vcvars$platform.bat"
     $env:MIRO_CLIENT_SOURCE=Join-Path $PSScriptRoot 'hold.cpp';$env:MIRO_CLIENT_OUT="$lab/hold-$arch.exe";$env:MIRO_CLIENT_OBJ="$lab/hold-$arch.obj"
-    & $env:ComSpec /d /c 'call "%MIRO_TEST_VC%" >nul && cl /nologo /EHsc /MT /W3 /Fe:"%MIRO_CLIENT_OUT%" /Fo:"%MIRO_CLIENT_OBJ%" "%MIRO_CLIENT_SOURCE%" ole32.lib uuid.lib'
+    & $env:ComSpec /d /c 'call "%MIRO_TEST_VC%" >nul && cl /nologo /EHsc /MT /W3 /Fe:"%MIRO_CLIENT_OUT%" /Fo:"%MIRO_CLIENT_OBJ%" "%MIRO_CLIENT_SOURCE%" ole32.lib uuid.lib' | Out-Host
     if($LASTEXITCODE){throw "Could not build $arch holder"}
     $dll="$bin\$arch\MiroTSF.dll";$ready="$lab/$arch-ready.txt";$done="$lab/$arch-done.txt"
     $proc=Start-Process -FilePath "$lab/hold-$arch.exe" -ArgumentList @('"'+$dll+'"','"'+$ready+'"','"'+$done+'"') -WindowStyle Hidden -PassThru
@@ -131,8 +158,15 @@ if($Mode -in @('upgrade','online')){
             if($LASTEXITCODE){throw 'New visible manager or static signed update check failed'}
             Write-Host 'PASS actual old-to-higher signed online update and visible new UI with real old clients still alive'
         }else{Write-Host 'PASS real old x86/x64 TIP factories remained alive during Setup upgrade; no reboot, no forced closure'}
+    }catch{
+        Write-Host "Upgrade acceptance failed before holder cleanup: $($_.Exception.Message)"
+        throw
     }finally{
-        foreach($holder in $holders){Set-Content -LiteralPath $holder.Done -Value 'release';if(!$holder.Process.WaitForExit(20000) -or $holder.Process.ExitCode -ne 0){throw 'Old TIP holder failed normal exit'}}
+        foreach($holder in $holders){
+            if($holder -isnot [hashtable] -or !$holder.Done -or !$holder.Process){throw 'Unexpected holder result type'}
+            Set-Content -LiteralPath $holder.Done -Value 'release'
+            if(!$holder.Process.WaitForExit(20000) -or $holder.Process.ExitCode -ne 0){throw 'Old TIP holder failed normal exit'}
+        }
     }
     if($Mode -eq 'online'){return}
 }else{
