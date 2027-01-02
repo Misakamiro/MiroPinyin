@@ -246,11 +246,19 @@ public sealed partial class Manager {
         if(child.ExitCode!=0)throw new InvalidOperationException("系统组件操作未完成，错误码 "+child.ExitCode);
     }
 
+    static bool TryClientVersion(string id,out Version version){
+        version=new Version(0,0,0);
+        if(!Regex.IsMatch(id,@"\A[0-9]+\.[0-9]+\.[0-9]+-[A-F0-9]{16}\z"))return false;
+        try{version=ParseVersion(id.Split('-')[0]);}
+        catch(InvalidDataException){return false;}
+        return version.Major<=4095&&version.Minor<=1023&&version.Build<=1023;
+    }
     static bool HasClients(string id){
-        var v=ParseVersion(id.Split('-')[0]);
-        int build=(v.Major<<20)+(v.Minor<<10)+v.Build;
+        if(ClientMarker(id))return true;
+        if(!TryClientVersion(id,out var v))return false;
+        int build=(v.Major<<20)|(v.Minor<<10)|v.Build;
         // Original previews only identified their numeric version.
-        return ClientMarker(id)||ClientMarker(build.ToString());
+        return ClientMarker(unchecked((uint)build).ToString());
     }
     static bool ClientMarker(string id){
         try{
@@ -261,21 +269,65 @@ public sealed partial class Manager {
     }
     static int Protocol(string json){
         using var doc=JsonDocument.Parse(json);
-        return doc.RootElement.TryGetProperty("protocol",out var number)?number.GetInt32():0;
+        return doc.RootElement.ValueKind==JsonValueKind.Object&&doc.RootElement.EnumerateObject().Count(p=>p.NameEquals("protocol"))==1&&
+            doc.RootElement.TryGetProperty("protocol",out var number)&&
+            number.ValueKind==JsonValueKind.Number&&number.TryGetInt32(out int protocol)&&protocol>0?protocol:0;
     }
-    static bool IncompatibleClients(string active){
-        if(active=="")return false;
+    static HashSet<int> AcceptedProtocols(string json){
+        int own=Protocol(json);
+        if(own==0)throw new InvalidDataException("更新包的输入组件协议清单无效。");
+        using var doc=JsonDocument.Parse(json);
+        if(!doc.RootElement.TryGetProperty("acceptedClientProtocols",out var accepted))return [own];
+        if(doc.RootElement.EnumerateObject().Count(p=>p.NameEquals("acceptedClientProtocols"))!=1||accepted.ValueKind!=JsonValueKind.Array)throw new InvalidDataException("更新包的兼容协议清单无效。");
+        var result=new HashSet<int>();
+        foreach(var entry in accepted.EnumerateArray())
+            if(entry.ValueKind!=JsonValueKind.Number||!entry.TryGetInt32(out int n)||n<=0||!result.Add(n)||result.Count>16)
+                throw new InvalidDataException("更新包的兼容协议清单无效。");
+        if(!result.Contains(own))throw new InvalidDataException("更新包必须支持自身的输入组件协议。");
+        return result;
+    }
+    static int InstalledClientProtocol(string directory){
+        try{
+            var info=Path.Combine(directory,"runtime.json");
+            return File.Exists(info)?Protocol(File.ReadAllText(info)):0;
+        }catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException){return 0;}
+    }
+    static bool CompatibleHeldClient(HashSet<int> accepted,int protocol,string id,Version target){
+        if(!accepted.Contains(protocol)||!TryClientVersion(id,out var version)||version>target)return false;
+        // This exactly matches the native StartSession version bounds. A
+        // manifest may opt into a proven protocol, not an arbitrary build.
+        return protocol switch {
+            1=>version>=new Version(1,6,0)&&version<=new Version(1,6,2),
+            2=>version>=new Version(1,6,3),
+            _=>false
+        };
+    }
+    static List<string> IncompatibleClientDirectories(string active){
+        if(active=="")return [];
         using var pack=Resource();
-        int next=Protocol(Text(pack,"runtime.json"));
+        // The new server's manifest, not the current installed client's
+        // protocol, declares what may stay loaded during this activation.
+        var accepted=AcceptedProtocols(Text(pack,"runtime.json"));
+        var blocked=new List<string>();
         foreach(var item in Directory.EnumerateDirectories(ProgramRoot)){
             var id=Path.GetFileName(item);
-            if(!Regex.IsMatch(id,@"\A\d+\.\d+\.\d+-[A-F0-9]{16}\z"))continue;
-            var info=Path.Combine(item,"runtime.json");
-            if(File.Exists(info)&&next!=0&&Protocol(File.ReadAllText(info))==next)continue;
-            if(HasClients(id))return true;
+            if(!Regex.IsMatch(id,@"\A\d+\.\d+\.\d+-[A-F0-9]{16}\z")||!HasClients(id))continue;
+            if(!CompatibleHeldClient(accepted,InstalledClientProtocol(item),id,ParseVersion(VersionText)))blocked.Add(item);
         }
-        return false;
+        return blocked;
     }
+    static bool IncompatibleClients(string active)=>IncompatibleClientDirectories(active).Count!=0;
+    static string? UpdateBlocker(string active){
+        if(Composing())return "请先完成或取消正在输入的拼音，再重试安装。旧版本仍可正常输入。";
+        var blocked=IncompatibleClientDirectories(active);
+        if(blocked.Count==0)return null;
+        var files=blocked.SelectMany(dir=>new[]{"x86","x64"}.Select(arch=>Path.Combine(dir,arch,"MiroTSF.dll")))
+            .Where(File.Exists).ToArray();
+        var names=ClientNames(files);
+        var applications=names.Length==0?"仍使用旧输入组件的应用":string.Join("、",names);
+        return $"请先保存工作，并正常关闭{applications}后重试。无需重启 Windows，程序不会强制关闭这些应用。";
+    }
+
     static bool Running(string path){
         if(!Path.IsPathFullyQualified(path))return false;
         using var current=Process.GetCurrentProcess();

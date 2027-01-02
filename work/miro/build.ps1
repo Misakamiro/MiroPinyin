@@ -56,7 +56,7 @@ if($test.ExitCode -ne 0){
     throw 'Isolated installation test failed'
 }
 $sum=(Get-FileHash "$base/MiroPinyin.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-Set-Content -LiteralPath "$base/SHA256SUMS.txt" -Value "$sum  MiroPinyin.exe" -Encoding ascii
+& "$PSScriptRoot/setup/build.ps1" -Destination $base
 Write-Output "Isolated configuration and restore passed: $sum"
 $env:MIRO_IMPORT_LAB=(Get-Content "$sandbox/import-lab.txt" -Raw).Trim()
 Write-Output "Import test data: $env:MIRO_IMPORT_LAB"

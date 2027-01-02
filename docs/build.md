@@ -10,7 +10,7 @@
 
 ## 本地构建
 
-准备 Windows x64、PowerShell 7、.NET 10 SDK、Python 3.12、Rust stable MSVC、VS 2022 v143、x86 和 x64 的 ATL、Windows SDK 和 WebView2。依赖准备优先使用 PATH 中的 `7z`，也可使用支持 LZMA 的 `tar`。在 Windows Server 2022 上请准备 7-Zip。干净环境从仓库根目录执行下列命令。
+准备 Windows x64、PowerShell 7、.NET 10 SDK、Python 3.12、Rust stable MSVC、VS 2022 v143、x86 和 x64 的 ATL、Windows SDK、WebView2 和 [Inno Setup 6](https://jrsoftware.org/)。依赖准备优先使用 PATH 中的 `7z`，也可使用支持 LZMA 的 `tar`。在 Windows Server 2022 上请准备 7-Zip。干净环境从仓库根目录执行下列命令。
 
 ```powershell
 python -m pip install pypinyin==0.55.0
@@ -18,7 +18,7 @@ python -m pip install pypinyin==0.55.0
 ./work/miro/build.ps1 -RebuildWindow -Destination dist/local-preview
 ```
 
-`package.py` 校验固定的雾凇资源与原生组件，生成排序索引和内嵌资源。`build.ps1` 在指定目录输出 `MiroPinyin.exe` 和 `SHA256SUMS.txt`，并用临时目录执行 `--test`。这一步检查配置、导入词库、备份恢复和设置管道，不部署到日常输入法。已有完整依赖的本机不必重跑 `ci/native.ps1`。
+`package.py` 校验固定的雾凇资源与原生组件，生成排序索引和内嵌资源。`build.ps1` 在指定目录输出 `MiroPinyin.exe`、标准安装包 `MiroPinyin-Setup.exe` 和 `SHA256SUMS.txt`，并先在临时目录执行 `--test`。这一步检查配置、导入词库、备份恢复和设置管道，不部署到日常输入法。已有完整依赖的本机不必重跑 `ci/native.ps1`。
 
 构建脚本校验固定版本的[小狼毫 0.18.0、librime 1.18.0 和共享方案](../work/miro/ci/runtime.py)，在构建目录应用[原生补丁](../work/miro/ci/weasel-0.18.0.patch)。程序包含 x64 服务及部署工具、两种位数的输入组件、设置窗口和水杉重排组件。构建不依赖本机已安装的小狼毫。
 
@@ -51,11 +51,11 @@ gh run view 50855519763 -R Misakamiro/MiroPinyin --log-failed
 2. 对齐 `work/miro/MiroPinyin.csproj`、`desktop/tauri.conf.json`、`desktop/Cargo.toml`、`work/miro/engine/Cargo.toml` 和对应锁文件。新增 `docs/releases/vX.Y.Z.md`，发布作业优先读取该文件作为应用内更新说明。没有对应文件才使用自动说明。
 3. 等待目标分支同一提交的构建成功。正式构建使用 `-RebuildWindow`，包含增强组件、Rust 重排 DLL 和校验过的模型文件。省略该参数仅为兼容旧组件的开发构建。
 4. 核对发布签名配置与不可变 Release 保护，使用未占用的 `vX.Y.Z` 标签。不得移动已发布标签、用测试版覆盖正式附件或把测试密钥作为正式密钥。
-5. 在 `release` 作业成功后，再检查公开 `releases/latest` 的版本、非草稿、非预发布和不可变状态。匿名下载四个附件，按原始字节验签、核对版本、文件大小与摘要。详见[本次验收记录](tests.md)。
+5. 在 `release` 作业成功后，再检查公开 `releases/latest` 的版本、非草稿、非预发布和不可变状态。匿名下载四个附件，按原始字节验签、核对版本、文件大小与摘要。详见[本次验收记录](tests.md)。新 Setup 流程还要求托管 Windows 安装、卸载、重安装及旧 TIP 存活时升级验收通过；发布后分开验证真实签名的在线更新。见 [Setup 与平滑更新](setup-and-update.md)。
 
 仓库签名使用 P-256。首次配置用 `ci/setup-signing.ps1`，已有任一项时拒绝覆盖。`MIRO_UPDATE_PUBLIC_KEY` 是仓库变量，`MIRO_UPDATE_SIGNING_KEY` 是只交给发布作业的 Actions secret。开发端可用 `-UseReleaseKey` 从仓库读取公钥。未绑定公钥时程序拒绝安装在线更新。
 
-正式签名针对 `release.json` 原始字节，生成 `release.sig`，不代表 EXE 具有 Windows Authenticode 签名。发布作业先建立草稿，上传这两个文件、`MiroPinyin.exe` 和 `SHA256SUMS.txt`，重新下载逐一比对后才发布。`tests/manifest.ps1` 只使用临时密钥。
+正式签名针对 `release.json` 原始字节，生成 `release.sig`，不代表 EXE 具有 Windows Authenticode 签名。发布作业先建立草稿，上传这两个文件、`MiroPinyin.exe`、`MiroPinyin-Setup.exe` 和 `SHA256SUMS.txt`，重新下载逐一比对后才发布。签名清单保留原更新字段，并绑定 Setup 文件的大小和 SHA-256。`tests/manifest.ps1` 只使用临时密钥。
 
 ## 隔离测试
 

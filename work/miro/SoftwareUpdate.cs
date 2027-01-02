@@ -39,7 +39,22 @@ public sealed partial class Manager {
     string Consent=>Path.Combine(Home,"activate-later");
     internal bool ShowUpdates;
     internal bool LegacyUpgrade;
-    internal bool NeedsInstall=>!Installed||!Enhanced||Path.GetFileName(Bin)!=RuntimeId||File.Exists(Journal);
+    internal string? PendingUpdateMessage;
+    bool ApprovedSelfHandoff;
+    internal bool AwaitingReleaseActivation=>ApprovedSelfHandoff&&NeedsInstall;
+    internal string ActualInstalledVersion {
+        get {
+            if(Testing)return installedVersion;
+            if(File.Exists(Journal)){
+                var phase=ReadPhase();
+                if(!phase.Committed&&phase.Previous!="")return ParseVersion(phase.Previous.Split('-')[0]).ToString(3);
+            }
+            return Ready?ParseVersion(Path.GetFileName(Bin).Split('-')[0]).ToString(3):installedVersion;
+        }
+    }
+    internal string InstalledDisplayVersion=>Ready&&Path.GetFileName(Bin)==RuntimeId&&!File.Exists(Journal)?DisplayVersion:
+        Ready?ActualInstalledVersion:DisplayVersion;
+    internal bool NeedsInstall=>SetupDetached||!Installed||!Enhanced||Path.GetFileName(Bin)!=RuntimeId||File.Exists(Journal);
 
     internal bool ExitForUpdate { get; private set; }
     internal bool Updating=>work!=null;
@@ -118,9 +133,9 @@ public sealed partial class Manager {
         ParseVersion(hint.Version);
         var tag="v"+hint.Version;
         var sig=await SmallFile(DownloadUrl(hint.Version,"release.sig"),128,token);
-        var manifest=VerifyManifest(body,sig,tag,releaseKey,current:installedVersion,allowAnyVersion:true);
-        if(!CanUpgrade(manifest.Version,Preview,installedVersion))
-            return new {message=ParseVersion(manifest.Version)<ParseVersion(installedVersion)?"已安装版本高于当前正式版。":"当前已是最新版本。"};
+        var manifest=VerifyManifest(body,sig,tag,releaseKey,current:ActualInstalledVersion,allowAnyVersion:true);
+        if(!CanUpgrade(manifest.Version,Preview,ActualInstalledVersion))
+            return new {message=ParseVersion(manifest.Version)<ParseVersion(ActualInstalledVersion)?"已安装版本高于当前正式版。":"当前已是最新版本。"};
         string notes="详情请见官方发布说明："+ReleasePageUrl(manifest.Version);
         available=new(manifest,body,sig);
         return new {available=true,version=manifest.Version,size=manifest.Size,notes};
@@ -137,6 +152,7 @@ public sealed partial class Manager {
             staged=dest;
             return new {restart=true};
         }
+        if(IsTargetCachedSelf(m))throw new InvalidDataException("当前下载包已变化，请关闭设置中心后重新下载安装。");
         Directory.CreateDirectory(Cache);
         var dir=Path.Combine(Cache,Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -172,6 +188,63 @@ public sealed partial class Manager {
         foreach(var name in new[]{Asset,"next.exe","helper.exe","release.json","release.sig"})File.Delete(Path.Combine(dir,name));
         Directory.Delete(dir);
     }
+    // New launchers supply an explicit intent. Released older managers only
+    // sent the parent PID; detect their scheduled command while still alive.
+    // If it cannot be identified, prefer a visible, non-modal handoff.
+    internal static bool TryReadUpdateHandoff(string[] args,out int parentId,out bool background,Func<int,bool?>? legacyMode=null)=>
+        TryReadUpdateHandoff(args,out parentId,out background,out _,legacyMode);
+    internal static bool TryReadUpdateHandoff(string[] args,out int parentId,out bool background,out bool legacyAmbiguous,Func<int,bool?>? legacyMode=null){
+        parentId=0;background=false;legacyAmbiguous=false;
+        if(args.Length is <2 or >3||args[0]!="--apply-release"||!int.TryParse(args[1],out parentId)||parentId<=0)return false;
+        if(args.Length==3){
+            if(args[2] is not ("--foreground" or "--background"))return false;
+            background=args[2]=="--background";
+        }else{
+            bool? legacy=(legacyMode??LegacyBackgroundParent)(parentId);
+            background=legacy==true;
+            legacyAmbiguous=legacy==null;
+        }
+        return true;
+    }
+    // Released manual updaters replace activate-later immediately before
+    // starting the child; their scheduled retries only read it. If the old
+    // parent has already exited before WMI can identify it, the unchanged
+    // older approval provides a second conservative background hint.
+    internal bool LegacyConsentLooksBackground(){
+        try{return File.Exists(Consent)&&File.ReadAllText(Consent)==VersionText&&
+            IsStaleLegacyConsent(File.GetLastWriteTimeUtc(Consent),DateTime.UtcNow);}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException){return false;}
+    }
+    static bool IsStaleLegacyConsent(DateTime modified,DateTime now)=>now-modified>TimeSpan.FromMinutes(2);
+    static bool IsBackgroundCommand(string? command)=>
+        Regex.IsMatch(command??"",@"(?:^|\s)""?--check-background""?(?=\s|$)");
+    static bool? LegacyBackgroundParent(int parentId){
+        try{
+            using var parent=Process.GetProcessById(parentId);
+            var expected=parent.MainModule?.FileName;
+            if(expected==null||!Path.GetFileName(expected).Equals(Asset,StringComparison.OrdinalIgnoreCase))return null;
+            // WMI is queried for this one known updater process only. Do not
+            // retain or expose its command line; merely match its task flag.
+            return Task.Run<bool?>(()=>{
+                var type=Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
+                if(type==null)return null;
+                dynamic locator=Activator.CreateInstance(type)!;
+                dynamic service=locator.ConnectServer(".", @"root\cimv2");
+                dynamic rows=service.ExecQuery("SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId="+parentId);
+                foreach(dynamic row in rows){
+                    string? image=row.ExecutablePath as string;
+                    if(!string.Equals(image,expected,StringComparison.OrdinalIgnoreCase))return null;
+                    string? command=row.CommandLine as string;
+                    return command==null?null:IsBackgroundCommand(command);
+                }
+                return null;
+            }).WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+        }catch{
+            // This is merely a compatibility hint for old launch arguments;
+            // failure to classify never blocks the verified handoff itself.
+            return null;
+        }
+    }
     static Process Launch(string file,params string[] args) {
         var info=new ProcessStartInfo(file){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(file)!};
         foreach(var arg in args)info.ArgumentList.Add(arg);
@@ -179,6 +252,7 @@ public sealed partial class Manager {
     }
     internal object Software(string action) {
         if(Testing)throw new InvalidOperationException();
+        if(SetupDetached)throw new InvalidOperationException("Miro 拼音已停用，请先重新安装。");
         if(action=="progress"||action=="cancel"){
             if(work==null)throw new InvalidOperationException();
             if(action=="cancel"&&softwareState.cancelable)cancelSoftware?.Cancel();
@@ -197,8 +271,16 @@ public sealed partial class Manager {
             if(staged!=Path.Combine(Cache,available.File.Version)||LoadCached(available.File.Version)?.File!=available.File)
                 throw new InvalidDataException("下载文件已变化，请重新检查更新。");
             Put(Consent,available.File.Version);
-            if(Composing()||IncompatibleClients(Bin))return new {deferred=true};
-            LaunchCached(available.File);
+            // Only the target package knows its accepted client protocols.
+            // If this is the already-running target, we can explain a block
+            // here; otherwise the signed target performs its own guard.
+            string? blocked=Composing()? "请先完成或取消正在输入的拼音，再重试安装。" :
+                IsTargetCachedSelf(available.File)?UpdateBlocker(Bin):null;
+            if(blocked!=null){
+                PendingUpdateMessage=blocked;
+                return new {deferred=true,version=available.File.Version,installedVersion=ActualInstalledVersion,reason=blocked};
+            }
+            LaunchCached(available.File,background:false);
             ExitForUpdate=true;
             return new {ok=true};
         }
@@ -270,25 +352,36 @@ public sealed partial class Manager {
             var dir=Path.Combine(Cache,version);
             if(!Directory.Exists(dir)||File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))return null;
             byte[] body=File.ReadAllBytes(Path.Combine(dir,"release.json")),sig=File.ReadAllBytes(Path.Combine(dir,"release.sig"));
-            var m=VerifyManifest(body,sig,"v"+version,releaseKey,current:installedVersion);
+            // A stable target may replace an installed preview with the
+            // same numeric version. Only this already-approved signed self
+            // handoff may reuse that cache without treating it as a downgrade.
+            bool sameApproved=AwaitingReleaseActivation&&version==VersionText&&version==ActualInstalledVersion;
+            var m=VerifyManifest(body,sig,"v"+version,releaseKey,current:ActualInstalledVersion,allowAnyVersion:sameApproved);
             VerifyFile(Path.Combine(dir,Asset),m);
             return new(m,body,sig);
         }catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or CryptographicException or FormatException){
             return null;
         }
     }
+    string? CachedVersionForStatus()=>AwaitingReleaseActivation?VersionText:
+        File.Exists(CachedVersion)?File.ReadAllText(CachedVersion):null;
     internal object? CachedUpdate(){
-        if(Testing||!File.Exists(CachedVersion))return null;
-        var found=LoadCached(File.ReadAllText(CachedVersion));
+        if(Testing||SetupDetached||CachedVersionForStatus() is not {} version)return null;
+        var found=LoadCached(version);
         if(found==null)return null;
         available=found;
-        return new {available=true,downloaded=true,version=found.File.Version,size=found.File.Size,notes="已下载并校验，确认安装后自动保留设置。"};
+        bool approved=File.Exists(Consent)&&File.ReadAllText(Consent)==found.File.Version;
+        bool pending=approved||PendingUpdateMessage!=null;
+        return new {available=true,downloaded=true,approved,pending,version=found.File.Version,installedVersion=ActualInstalledVersion,
+            size=found.File.Size,notes="已下载并校验，确认安装后自动保留设置。",
+            reason=PendingUpdateMessage??(approved?"等待输入结束或需要关闭的应用正常退出后重试。无需重新下载。":null)};
     }
-    void LaunchCached(Manifest m){
+    bool IsTargetCachedSelf(Manifest m)=>VersionText==m.Version&&Self.Equals(Path.Combine(Cache,m.Version,Asset),StringComparison.OrdinalIgnoreCase);
+    void LaunchCached(Manifest m,bool background){
         var file=Path.Combine(Cache,m.Version,Asset);
         using var held=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read);
         VerifyFile(file,m);
-        using var process=Launch(file,"--apply-release",Environment.ProcessId.ToString());
+        using var process=Launch(file,"--apply-release",Environment.ProcessId.ToString(),background?"--background":"--foreground");
     }
     static bool IdleForDownload(){
         var input=new LastInput{Size=8};
@@ -296,9 +389,9 @@ public sealed partial class Manager {
             &&unchecked((uint)Environment.TickCount-input.Tick)>=60000&&!Composing();
     }
     internal async Task<string?> BackgroundCheck(){
-        if(Testing||!Installed||!Ready||string.IsNullOrEmpty(PublicKey)||!IdleForDownload()||File.Exists(Journal))return null;
+        if(Testing||SetupDetached||!Installed||!Ready||string.IsNullOrEmpty(PublicKey)||!IdleForDownload()||File.Exists(Journal))return null;
         if(File.Exists(Consent)&&!IncompatibleClients(Bin)&&LoadCached(File.ReadAllText(Consent)) is {} approved){
-            LaunchCached(approved.File);
+            LaunchCached(approved.File,background:true);
             return null;
         }
         return await CheckDaily(IdleForDownload);
@@ -332,11 +425,12 @@ public sealed partial class Manager {
         System.Windows.Forms.Application.Run();
     }
     internal bool ApprovedPackage(){
-        if(Preview||!File.Exists(Consent)||File.ReadAllText(Consent)!=VersionText)return false;
+        if(Preview||SetupDetached||!File.Exists(Consent)||File.ReadAllText(Consent)!=VersionText)return false;
         var dir=Path.Combine(Cache,VersionText);
         if(!Self.Equals(Path.Combine(dir,Asset),StringComparison.OrdinalIgnoreCase))return false;
         var m=VerifyManifest(File.ReadAllBytes(Path.Combine(dir,"release.json")),File.ReadAllBytes(Path.Combine(dir,"release.sig")),"v"+VersionText,PublicKey,true);
         VerifyFile(Self,m);
+        ApprovedSelfHandoff=true;
         return true;
     }
     internal static void TestSoftware(string dir) {

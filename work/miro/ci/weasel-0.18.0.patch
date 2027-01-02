@@ -49,7 +49,14 @@ diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
  #include <WeaselIPC.h>
  #include <WeaselUI.h>
  #include <map>
-@@ -29,6 +32,11 @@ struct SessionStatus {
+@@ -23,12 +26,18 @@
+     AppOptionsByAppName;
+
+ struct SessionStatus {
++  WORD clientProtocol = 0; // 0: only the in-process regression harness
+   SessionStatus() : style(weasel::UIStyle()), __synced(false), session_id(0) {
+     RIME_STRUCT(RimeStatus, status);
+   }
    weasel::UIStyle style;
    RimeStatus status;
    bool __synced;
@@ -61,7 +68,16 @@ diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
    RimeSessionId session_id;
  };
  typedef std::map<DWORD, SessionStatus> SessionStatusMap;
-@@ -61,12 +69,15 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
+@@ -46,7 +55,7 @@
+   virtual void Initialize();
+   virtual void Finalize();
+   virtual DWORD FindSession(WeaselSessionId ipc_id);
+-  virtual DWORD AddSession(LPWSTR buffer, EatLine eat = 0);
++  virtual DWORD AddSession(LPWSTR buffer, EatLine eat = 0, WORD clientProtocol = 0);
+   virtual DWORD RemoveSession(WeaselSessionId ipc_id);
+   virtual BOOL ProcessKeyEvent(weasel::KeyEvent keyEvent,
+                                WeaselSessionId ipc_id,
+@@ -61,12 +70,15 @@
    virtual bool ChangePage(bool backward, WeaselSessionId ipc_id, EatLine eat);
    virtual void FocusIn(DWORD param, WeaselSessionId ipc_id);
    virtual void FocusOut(DWORD param, WeaselSessionId ipc_id);
@@ -78,7 +94,7 @@ diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
    virtual void UpdateColorTheme(BOOL darkMode);
 
    void OnUpdateUI(std::function<void()> const& cb);
-@@ -74,13 +85,14 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
+@@ -74,13 +86,14 @@
   private:
    void _Setup();
    bool _IsDeployerRunning();
@@ -96,6 +112,22 @@ diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
    void _ReadClientInfo(WeaselSessionId ipc_id, LPWSTR buffer);
    void _GetCandidateInfo(weasel::CandidateInfo& cinfo, RimeContext& ctx);
    void _GetStatus(weasel::Status& stat,
+@@ -92,7 +105,8 @@
+   void _UpdateInlinePreeditStatus(WeaselSessionId ipc_id);
+
+   RimeSessionId to_session_id(WeaselSessionId ipc_id) {
+-    return m_session_status_map[ipc_id].session_id;
++    auto it = m_session_status_map.find(ipc_id);
++    return it == m_session_status_map.end() ? 0 : it->second.session_id;
+   }
+   SessionStatus& get_session_status(WeaselSessionId ipc_id) {
+     return m_session_status_map[ipc_id];
+@@ -126,4 +140,5 @@
+   bool m_global_ascii_mode;
+   int m_show_notifications_time;
+   DWORD m_pid;
++  DWORD m_next_ipc_id = 0;
+ };
 diff --git a/include/WeaselConstants.h b/include/WeaselConstants.h
 --- a/include/WeaselConstants.h
 +++ b/include/WeaselConstants.h
@@ -125,7 +157,7 @@ diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
 
  #define WEASEL_IPC_METADATA_SIZE 1024
  #define WEASEL_IPC_BUFFER_SIZE (4 * 1024)
-@@ -32,6 +32,8 @@ enum WEASEL_IPC_COMMAND {
+@@ -32,12 +32,26 @@
    WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
    WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
    WEASEL_IPC_CHANGE_PAGE,
@@ -134,10 +166,10 @@ diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
    WEASEL_IPC_LAST_COMMAND
  };
 
-@@ -39,6 +41,18 @@ enum WEASEL_IPC_COMMAND {
+ // Posted by WeaselTrayIcon to the server window so that Shell_NotifyIcon runs
  // on the server message thread instead of a pipe worker thread.
  #define WM_WEASEL_SERVICE_NOTIFY (WEASEL_IPC_LAST_COMMAND + 200)
-
++
 +// Versions are checked once per connection, never on the scoring path.
 +constexpr WORD MIRO_PROTOCOL = 2;
 +// Keep the menu ID in the low word for clients and servers from earlier builds.
@@ -149,11 +181,19 @@ diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
 +  CloseHandle(handle);
 +  return true;
 +}
-+
+
  namespace weasel {
  struct PipeMessage {
-   WEASEL_IPC_COMMAND Msg;
-@@ -80,10 +94,13 @@ struct RequestHandler {
+@@ -60,7 +74,7 @@
+   virtual void Initialize() {}
+   virtual void Finalize() {}
+   virtual DWORD FindSession(DWORD session_id) { return 0; }
+-  virtual DWORD AddSession(LPWSTR buffer, EatLine eat = 0) { return 0; }
++  virtual DWORD AddSession(LPWSTR buffer, EatLine eat = 0, WORD clientProtocol = 0) { return 0; }
+   virtual DWORD RemoveSession(DWORD session_id) { return 0; }
+   virtual BOOL ProcessKeyEvent(KeyEvent keyEvent,
+                                DWORD session_id,
+@@ -80,10 +94,13 @@
    }
    virtual void FocusIn(DWORD param, DWORD session_id) {}
    virtual void FocusOut(DWORD param, DWORD session_id) {}
@@ -168,7 +208,7 @@ diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
    virtual void UpdateColorTheme(BOOL darkMode) {}
  };
 
-@@ -139,9 +156,11 @@ class Client {
+@@ -139,9 +156,11 @@
    // 更新输入位置
    void UpdateInputPosition(RECT const& rc);
    // 输入窗口获得焦点
@@ -213,7 +253,25 @@ diff --git a/include/WeaselIPCData.h b/include/WeaselIPCData.h
 diff --git a/include/WeaselUtility.h b/include/WeaselUtility.h
 --- a/include/WeaselUtility.h
 +++ b/include/WeaselUtility.h
-@@ -38,7 +38,7 @@
+@@ -8,6 +8,17 @@
+
+ namespace fs = std::filesystem;
+
++inline bool MiroSetupDetached() {
++  wchar_t folder[32768] = {};
++  DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, _countof(folder));
++  if (!n || n >= _countof(folder)) return true;
++  auto marker = std::wstring(folder, n) + L"\\MiroPinyin\\Independent\\setup-detached";
++  DWORD attrs = GetFileAttributesW(marker.c_str());
++  if (attrs != INVALID_FILE_ATTRIBUTES) return true;
++  DWORD error = GetLastError();
++  return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
++}
++
+ inline int utf8towcslen(const char* utf8_str, int utf8_len) {
+   return MultiByteToWideChar(CP_UTF8, 0, utf8_str, utf8_len, NULL, 0);
+ }
+@@ -38,7 +49,7 @@
  inline fs::path WeaselLogPath() {
    WCHAR _path[MAX_PATH] = {0};
    // default location
@@ -222,7 +280,7 @@ diff --git a/include/WeaselUtility.h b/include/WeaselUtility.h
    fs::path path = fs::path(_path);
    if (!fs::exists(path)) {
      fs::create_directories(path);
-@@ -188,17 +188,7 @@
+@@ -188,17 +199,7 @@
  std::string GetCustomResource(const char* name, const char* type);
 
  inline std::wstring get_weasel_ime_name() {
@@ -241,7 +299,7 @@ diff --git a/include/WeaselUtility.h b/include/WeaselUtility.h
  }
 
  inline LONG RegGetStringValue(HKEY key,
-@@ -206,7 +196,7 @@
+@@ -206,7 +207,7 @@
                                LPCWSTR lpValue,
                                std::wstring& value) {
    TCHAR szValue[MAX_PATH];
@@ -250,7 +308,7 @@ diff --git a/include/WeaselUtility.h b/include/WeaselUtility.h
 
    LONG lRes = RegGetValue(key, lpSubKey, lpValue, RRF_RT_REG_SZ, NULL, szValue,
                            &dwBufLen);
-@@ -218,7 +208,7 @@
+@@ -218,7 +219,7 @@
 
  inline LANGID get_language_id() {
    std::wstring lang{};
@@ -259,7 +317,7 @@ diff --git a/include/WeaselUtility.h b/include/WeaselUtility.h
                          L"Language", lang) == ERROR_SUCCESS) {
      if (lang == L"chs")
        return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
-@@ -262,7 +252,7 @@
+@@ -262,7 +263,7 @@
  }
 
  inline void LoadWeaselLogLevelFromRegistry() {
@@ -397,7 +455,15 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
  WeaselSessionId _GenerateNewWeaselSessionId(SessionStatusMap sm, DWORD pid) {
    if (sm.empty())
      return (WeaselSessionId)(pid + 1);
-@@ -93,7 +206,7 @@ void RimeWithWeaselHandler::_Setup() {
+@@ -48,6 +161,7 @@
+     }
+   }
+   m_pid = (m_pid << (31 - msbit));
++  m_next_ipc_id = m_pid;
+   LOG(INFO) << "setting up Rime traits";
+   _Setup();
+   LOG(INFO) << "RimeWithWeaselHandler constructed";
+@@ -93,7 +207,7 @@
    weasel_traits.distribution_name = distribution_name.c_str();
    weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
    weasel_traits.distribution_version = WEASEL_PRODUCT_VERSION;
@@ -406,7 +472,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    std::string log_dir = WeaselLogPath().u8string();
    weasel_traits.log_dir = log_dir.c_str();
    rime_api->setup(&weasel_traits);
-@@ -101,6 +214,7 @@ void RimeWithWeaselHandler::_Setup() {
+@@ -101,6 +215,7 @@
  }
 
  void RimeWithWeaselHandler::Initialize() {
@@ -414,7 +480,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    m_disabled = _IsDeployerRunning();
    if (m_disabled) {
      return;
-@@ -108,6 +222,7 @@ void RimeWithWeaselHandler::Initialize() {
+@@ -108,6 +223,7 @@
 
    LOG(INFO) << "Initializing la rime.";
    LOG(INFO) << "calling rime_api->initialize";
@@ -422,7 +488,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    rime_api->initialize(NULL);
    LOG(INFO) << "starting Rime maintenance";
    if (rime_api->start_maintenance(/*full_check = */ False)) {
-@@ -145,15 +260,19 @@ void RimeWithWeaselHandler::Initialize() {
+@@ -145,27 +261,33 @@
      _LoadAppOptions(&config, m_app_options);
      rime_api->config_close(&config);
    }
@@ -442,7 +508,69 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
  }
 
  DWORD RimeWithWeaselHandler::FindSession(WeaselSessionId ipc_id) {
-@@ -263,6 +382,23 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
+   if (m_disabled)
+     return 0;
+-  Bool found = rime_api->find_session(to_session_id(ipc_id));
++  auto sid = to_session_id(ipc_id);
++  Bool found = sid && rime_api->find_session(sid);
+   DLOG(INFO) << "Find session: session_id = " << to_session_id(ipc_id)
+              << ", found = " << found;
+   return found ? (ipc_id) : 0;
+ }
+
+-DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
++DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat, WORD clientProtocol) {
++  if (clientProtocol > 2 || m_next_ipc_id == MAXDWORD) return 0;
+   if (m_disabled) {
+     DLOG(INFO) << "Trying to resume service.";
+     EndMaintenance();
+@@ -173,6 +295,7 @@
+       return 0;
+   }
+   RimeSessionId session_id = (RimeSessionId)rime_api->create_session();
++  if (!session_id) return 0;
+   if (m_global_ascii_mode) {
+     for (const auto& pair : m_session_status_map) {
+       if (pair.first) {
+@@ -183,14 +306,16 @@
+     }
+   }
+
+-  WeaselSessionId ipc_id =
+-      _GenerateNewWeaselSessionId(m_session_status_map, m_pid);
++  WeaselSessionId ipc_id = ++m_next_ipc_id;
+   DLOG(INFO) << "Add session: created session_id = " << session_id
+              << ", ipc_id = " << ipc_id;
+   SessionStatus& session_status = new_session_status(ipc_id);
+   session_status.style = m_base_style;
+   session_status.session_id = session_id;
++  session_status.clientProtocol = clientProtocol;
+   _ReadClientInfo(ipc_id, buffer);
++  rime_api->set_option(session_id, "miro_local_context", false);
++  rime_api->set_option(session_id, "miro_host_commit", false);
+
+   RIME_STRUCT(RimeStatus, status);
+   if (rime_api->get_status(session_id, &status)) {
+@@ -217,15 +342,13 @@
+ }
+
+ DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
+-  if (m_ui)
+-    m_ui->Hide();
+-  if (m_disabled)
+-    return 0;
++  if (m_disabled || !to_session_id(ipc_id)) return 0;
++  if (m_ui && m_active_session == ipc_id) m_ui->Hide();
+   DLOG(INFO) << "Remove session: session_id = " << to_session_id(ipc_id);
+   // TODO: force committing? otherwise current composition would be lost
+   rime_api->destroy_session(to_session_id(ipc_id));
+   m_session_status_map.erase(ipc_id);
+-  m_active_session = 0;
++  if (m_active_session == ipc_id) m_active_session = 0;
+   return 0;
+ }
+
+@@ -263,6 +386,32 @@
    m_ui->style() = get_session_status(m_active_session).style;
  }
 
@@ -463,16 +591,26 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 +  return key.keycode == ibus::Caps_Lock || key.keycode == ibus::Eisu_toggle;
 +}
 +
++static void ClearMiroHostCommits(RimeSessionId sid, SessionStatus& status);
++static void DisableLegacyContext(RimeSessionId sid, SessionStatus& status) {
++  if (sid && status.clientProtocol == 1) {
++    if (rime_api->get_option(sid, "miro_local_context") || rime_api->get_option(sid, "miro_host_commit"))
++      ClearMiroHostCommits(sid, status);
++    rime_api->set_property(sid, "miro_previous", "");
++    rime_api->set_property(sid, "miro_erased", "");
++  }
++}
  BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
                                              WeaselSessionId ipc_id,
                                              EatLine eat) {
-@@ -271,8 +407,43 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
+@@ -271,8 +420,44 @@
    if (m_disabled)
      return FALSE;
    RimeSessionId session_id = to_session_id(ipc_id);
 -  Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
 -                                       expand_ibus_modifier(keyEvent.mask));
 +  auto& current = get_session_status(ipc_id);
++  DisableLegacyContext(session_id, current);
 +  const auto started=std::chrono::steady_clock::now();
 +  const bool letter=keyEvent.keycode>='a' && keyEvent.keycode<='z' && !keyEvent.mask;
 +  bool score=false;
@@ -512,7 +650,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    // vim_mode when keydown only
    if (!handled && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
      bool isVimBackInCommandMode =
-@@ -287,8 +458,10 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
+@@ -287,8 +472,10 @@
        rime_api->set_option(session_id, "ascii_mode", True);
      }
    }
@@ -525,7 +663,15 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    m_active_session = ipc_id;
    return (BOOL)handled;
  }
-@@ -307,6 +480,7 @@ void RimeWithWeaselHandler::ClearComposition(WeaselSessionId ipc_id) {
+@@ -297,6 +484,7 @@
+   DLOG(INFO) << "Commit composition: ipc_id = " << ipc_id;
+   if (m_disabled)
+     return;
++  DisableLegacyContext(to_session_id(ipc_id), get_session_status(ipc_id));
+   rime_api->commit_composition(to_session_id(ipc_id));
+   _UpdateUI(ipc_id);
+   m_active_session = ipc_id;
+@@ -307,6 +495,7 @@
    if (m_disabled)
      return;
    rime_api->clear_composition(to_session_id(ipc_id));
@@ -533,12 +679,13 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    _UpdateUI(ipc_id);
    m_active_session = ipc_id;
  }
-@@ -318,7 +492,17 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
+@@ -318,7 +507,18 @@
               << ", index = " << index;
    if (m_disabled)
      return;
 -  rime_api->select_candidate_on_current_page(to_session_id(ipc_id), index);
 +  auto sid = to_session_id(ipc_id);
++  DisableLegacyContext(sid, get_session_status(ipc_id));
 +  char editing[8] = {};
 +  rime_api->get_property(sid, "miro_edit", editing, sizeof(editing));
 +  auto raw = rime_api->get_input(sid);
@@ -552,12 +699,13 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
  }
 
  bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
-@@ -345,16 +529,108 @@ bool RimeWithWeaselHandler::ChangePage(bool backward,
+@@ -345,20 +545,116 @@
    return res;
  }
 
 +void RimeWithWeaselHandler::ConfirmErase(DWORD length, WeaselSessionId ipc_id) {
-+  if (m_disabled || !ipc_id || ipc_id != m_active_session || length < 1 || length > 4)
++  if (m_disabled || !ipc_id || ipc_id != m_active_session || length < 1 || length > 4 ||
++      get_session_status(ipc_id).clientProtocol == 1)
 +    return;
 +  auto sid = to_session_id(ipc_id);
 +  if (!sid || !rime_api->get_option(sid, "miro_local_context") ||
@@ -598,7 +746,8 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 +  status.miroCommits.clear();
 +}
 +void RimeWithWeaselHandler::ConfirmCommit(DWORD id, WeaselSessionId ipc_id) {
-+  if (m_disabled || !id || !ipc_id || ipc_id != m_active_session) return;
++  if (m_disabled || !id || !ipc_id || ipc_id != m_active_session ||
++      get_session_status(ipc_id).clientProtocol == 1) return;
 +  auto sid = to_session_id(ipc_id);
 +  if (!sid || !rime_api->get_option(sid, "miro_host_commit") ||
 +      !rime_api->get_option(sid, "miro_local_context") ||
@@ -635,20 +784,21 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 +    ClearMiroHostCommits(sid, status);
 +    rime_api->set_property(sid, "miro_erased", "");
 +    rime_api->set_property(sid, "miro_previous", "");
-+    if (client_caps == 0x4D14) {
++    const bool ack = status.clientProtocol != 1 && client_caps == 0x4D14;
++    if (ack) {
 +      status.miroCommitId = NextMiroCommitId();
 +      rime_api->set_property(sid, "miro_host_scope", std::to_string(ipc_id).c_str());
 +      rime_api->set_property(sid, "miro_host_commit_id", std::to_string(status.miroCommitId).c_str());
 +      rime_api->set_option(sid, "miro_host_commit", true);
 +    }
-+    rime_api->set_option(sid, "miro_local_context", client_caps == 0x4D13 || client_caps == 0x4D14);
++    rime_api->set_option(sid, "miro_local_context", ack || (status.clientProtocol == 0 && client_caps == 0x4D13));
 +  }
    _UpdateUI(ipc_id);
    m_active_session = ipc_id;
  }
 
  void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
-+  miro.reset();
++  if (m_active_session == ipc_id) miro.reset();
 +  if (!m_disabled && ipc_id) {
 +    auto sid = to_session_id(ipc_id);
 +    if (sid) {
@@ -659,9 +809,17 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 +    }
 +  }
    DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
-   if (m_ui)
-     m_ui->Hide();
-@@ -393,20 +669,24 @@ void RimeWithWeaselHandler::OnNotify(void* context_object,
+-  if (m_ui)
+-    m_ui->Hide();
+-  m_active_session = 0;
++  if (m_active_session == ipc_id) {
++    if (m_ui) m_ui->Hide();
++    m_active_session = 0;
++  }
+   if (!m_disabled && RIME_API_AVAILABLE(rime_api, cleanup_stale_sessions))
+     rime_api->cleanup_stale_sessions();
+ }
+@@ -393,20 +689,24 @@
        reinterpret_cast<RimeWithWeaselHandler*>(context_object);
    if (!self || !message_type || !message_value)
      return;
@@ -670,32 +828,34 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 +  if (!option && strcmp(message_type, "deploy") && strcmp(message_type, "schema"))
 +    return;
    std::lock_guard<std::mutex> lock(m_notifier_mutex);
--  m_message_type = message_type;
--  m_message_value = message_value;
--  if (RIME_API_AVAILABLE(rime_api, get_state_label) &&
--      !strcmp(message_type, "option")) {
 +  if (option) {
-     Bool state = message_value[0] != '!';
-     const char* option_name = message_value + !state;
++    Bool state = message_value[0] != '!';
++    const char* option_name = message_value + !state;
 +    if (!strcmp(option_name, "ascii_mode") || !strncmp(option_name, "miro_", 5))
 +      return;
 +    const char* label = RIME_API_AVAILABLE(rime_api, get_state_label)
 +        ? rime_api->get_state_label(session_id, option_name, state) : nullptr;
 +    if ((!label || !*label) && strcmp(option_name, "full_shape")) return;
-     m_option_name = option_name;
++    m_option_name = option_name;
++    m_message_label = label ? label : "";
++  }
+   m_message_type = message_type;
+   m_message_value = message_value;
+-  if (RIME_API_AVAILABLE(rime_api, get_state_label) &&
+-      !strcmp(message_type, "option")) {
+-    Bool state = message_value[0] != '!';
+-    const char* option_name = message_value + !state;
+-    m_option_name = option_name;
 -    const char* state_label =
 -        rime_api->get_state_label(session_id, option_name, state);
 -    if (state_label) {
 -      m_message_label = std::string(state_label);
 -    }
-+    m_message_label = label ? label : "";
-   }
-+  m_message_type = message_type;
-+  m_message_value = message_value;
+-  }
  }
 
  void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
-@@ -492,7 +772,11 @@ void RimeWithWeaselHandler::EndMaintenance() {
+@@ -492,7 +792,11 @@
 
  void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,
                                        const std::string& opt,
@@ -708,7 +868,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    // from no-session client, not actual typing session
    if (!ipc_id) {
      if (m_global_ascii_mode && opt == "ascii_mode") {
-@@ -506,7 +790,8 @@ void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,
+@@ -506,7 +810,8 @@
    }
    // refresh UI (and tray icon) so the option change takes effect immediately,
    // e.g. when toggling ascii_mode from the TSF language bar
@@ -718,7 +878,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
  }
 
  void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
-@@ -514,7 +799,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+@@ -514,7 +819,7 @@
  }
 
  bool RimeWithWeaselHandler::_IsDeployerRunning() {
@@ -727,7 +887,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
    if (hMutex) {
      CloseHandle(hMutex);
-@@ -522,12 +807,13 @@ bool RimeWithWeaselHandler::_IsDeployerRunning() {
+@@ -522,12 +827,13 @@
    return deployer_detected;
  }
 
@@ -742,7 +902,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    Context weasel_context;
 
    RimeSessionId session_id = to_session_id(ipc_id);
-@@ -536,6 +822,9 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
+@@ -536,6 +842,9 @@
      weasel_status.disabled = m_disabled;
 
    _GetStatus(weasel_status, ipc_id, weasel_context);
@@ -752,7 +912,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 
    SessionStatus& session_status = get_session_status(ipc_id);
    if (rime_api->get_option(session_id, "inline_preedit"))
-@@ -543,7 +832,7 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
+@@ -543,7 +852,7 @@
    else
      session_status.style.client_caps &= ~INLINE_PREEDIT_CAPABLE;
 
@@ -761,7 +921,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      m_ui->Hide();
      m_ui->Update(weasel_context, weasel_status);
    }
-@@ -674,9 +963,10 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
+@@ -674,9 +983,10 @@
      _UpdateInlinePreeditStatus(ipc_id);
  }
 
@@ -774,7 +934,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      return m_ui->IsCountingDown();
    // show as auxiliary string
    std::wstring& tips(ctx.aux.str);
-@@ -695,25 +985,23 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+@@ -695,25 +1005,23 @@
      else if (m_message_value == "failure") {
        if (GetThreadUILanguage() ==
            MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
@@ -788,8 +948,9 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
          tips =
              L"There is an error, please check the logs "
 -            L"%TEMP%\\rime.weasel\\rime.weasel.*.INFO";
+-    }
 +            L"%TEMP%\\rime.miropinyin\\rime.miropinyin.*.INFO";
-     }
++    }
 +  } else if (manual_switch) {
 +    show_icon = true;
 +    status.type = SCHEMA;
@@ -807,7 +968,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
 
      if (m_message_value == "full_shape" || m_message_value == "!full_shape")
        status.type = FULL_SHAPE;
-@@ -721,7 +1009,7 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+@@ -721,7 +1029,7 @@
    auto counter = m_ui->IsCountingDown();
    if (!show_icon && counter)
      return counter;
@@ -816,7 +977,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    auto falways = m_show_notifications.find("always");
    if ((!add_session && (foption != m_show_notifications.end() ||
                          falways != m_show_notifications.end())) ||
-@@ -745,7 +1033,8 @@ inline std::string _GetLabelText(const std::vector<Text>& labels,
+@@ -745,7 +1053,8 @@
    return wtou8(std::wstring(buffer));
  }
 
@@ -826,8 +987,11 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
    std::wstring body;
    body.reserve(4096);
    std::vector<const char*> actions;
-@@ -755,6 +1044,24 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -753,8 +1062,27 @@
+
+   SessionStatus& session_status = get_session_status(ipc_id);
    RimeSessionId session_id = session_status.session_id;
++  DisableLegacyContext(session_id, session_status);
    RIME_STRUCT(RimeCommit, commit);
    if (rime_api->get_commit(session_id, &commit)) {
 +    rank_started = {};
@@ -851,7 +1015,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      actions.push_back("commit");
      std::wstring commit_text_w = escape_string(u8tow(commit.text));
      body.append(L"commit=").append(commit_text_w).append(L"\n");
-@@ -766,6 +1073,11 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -766,6 +1094,11 @@
    static const std::wstring Bool_wstring[] = {L"0", L"1"};
    if (rime_api->get_status(session_id, &status)) {
      is_composing = !!status.is_composing;
@@ -863,7 +1027,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      actions.push_back("status");
      body.append(L"status.ascii_mode=")
          .append(Bool_wstring[!!status.is_ascii_mode])
-@@ -795,7 +1107,16 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -795,7 +1128,16 @@
    }
 
    RIME_STRUCT(RimeContext, ctx);
@@ -881,7 +1045,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
      bool has_candidates = ctx.menu.num_candidates > 0;
      CandidateInfo cinfo;
      if (has_candidates) {
-@@ -810,6 +1131,45 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -810,6 +1152,45 @@
          return std::to_wstring(utf8towcslen(u8str, len));
        };
        actions.push_back("ctx");
@@ -927,7 +1091,7 @@ diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.c
        switch (session_status.style.preedit_type) {
          case UIStyle::PREVIEW: {
            if (ctx.commit_text_preview) {
-@@ -832,6 +1192,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -832,6 +1213,7 @@
            // no preview, fall back to composition
          }
          case UIStyle::COMPOSITION: {
@@ -1158,13 +1322,13 @@ diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.c
                 L"/? or /help\t\t- Show this help message\n"
                 L"/deploy\t\t- Update Workspace\n"
                 L"/dict\t\t- Manage dictionary\n"
-@@ -63,6 +67,83 @@
+@@ -63,6 +67,85 @@
    FreeConsole();
  }
 
 +// Only change profiles explicitly recorded for this account. Never unregister Weasel.
 +static int Profiles(const wchar_t* action, UINT mask) {
-+  const bool own = IsOption(action, L"/enable-miro") || IsOption(action, L"/disable-miro");
++  const bool own = IsOption(action, L"/enable-miro") || IsOption(action, L"/disable-miro") || IsOption(action, L"/miro-profiles");
 +  CLSID clsid;
 +  GUID profile;
 +  CLSIDFromString(own ? L"{3C5F0341-A49A-49E9-9BFD-91D58C89C2EC}" :
@@ -1195,11 +1359,13 @@ diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.c
 +      if (profiles->EnableLanguageProfile(clsid, lang, profile, desired) != S_OK ||
 +          profiles->IsEnabledLanguageProfile(clsid, lang, profile, &on) != S_OK ||
 +          !!on != !!desired) return 65;
-+    } else if (profiles->IsEnabledLanguageProfile(clsid, lang, profile, &on) == S_OK && on) {
-+      enabled |= 1 << i;
++    } else {
++      if (profiles->IsEnabledLanguageProfile(clsid, lang, profile, &on) != S_OK) {
++        if (own) return 68;
++      } else if (on) enabled |= 1 << i;
 +    }
 +  }
-+  return IsOption(action, L"/weasel-profiles") ? enabled : 0;
++  return (IsOption(action, L"/weasel-profiles") || IsOption(action, L"/miro-profiles")) ? enabled : 0;
 +}
 +
 +// Run only against an isolated copy. The test must never add a word to a live user database.
@@ -1242,17 +1408,19 @@ diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.c
  int wmain(int argc, wchar_t* argv[]) {
    if (!IsDictionaryCli(argc, argv)) {
      // The GUI entry points are launched from the tray or Explorer. Detach
-@@ -78,6 +159,17 @@
+@@ -78,6 +161,19 @@
    SetThreadLocale(langId);
 
    HRESULT hRes = ::CoInitialize(NULL);
 +  if (argc == 2 && IsOption(argv[1], L"/probe")) return Probe();
 +  if (argc == 2 && IsOption(argv[1], L"/ready")) {
++    if (MiroSetupDetached()) return 3;
 +    weasel::Client client;
 +    if (!client.Connect()) return 1;
 +    client.StartSession();
 +    return client.Echo() ? 0 : 2;
 +  }
++  if (argc == 2 && IsOption(argv[1], L"/miro-profiles")) return Profiles(argv[1], 0);
 +  if (argc == 2 && IsOption(argv[1], L"/weasel-profiles")) return Profiles(argv[1], 0);
 +  if (argc == 2 && (IsOption(argv[1], L"/enable-miro") || IsOption(argv[1], L"/disable-miro"))) return Profiles(argv[1], 1);
 +  if (argc == 3 && (IsOption(argv[1], L"/disable-weasel") || IsOption(argv[1], L"/restore-weasel")))
@@ -1260,7 +1428,7 @@ diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.c
    // If you are running on NT 4.0 or higher you can use the following call
    // instead to make the EXE free threaded. This means that calls come in on a
    // random RPC thread.
-@@ -97,7 +189,7 @@
+@@ -97,7 +193,7 @@
    CreateDirectory(WeaselUserDataPath().c_str(), NULL);
 
    int ret = 0;
@@ -1269,7 +1437,7 @@ diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.c
    if (!hMutex) {
      ret = 1;
    } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
-@@ -126,6 +218,8 @@
+@@ -126,6 +222,8 @@
      return ShowHelp();
    }
 
@@ -1418,7 +1586,16 @@ diff --git a/WeaselIPC/WeaselClientImpl.h b/WeaselIPC/WeaselClientImpl.h
 diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServerImpl.cpp
 --- a/WeaselIPCServer/WeaselServerImpl.cpp
 +++ b/WeaselIPCServer/WeaselServerImpl.cpp
-@@ -77,6 +77,7 @@ LRESULT ServerImpl::OnClose(UINT uMsg,
+@@ -10,7 +10,7 @@
+  public:
+   using ServerRunner = std::function<void()>;
+   using Respond = std::function<void(Msg)>;
+-  using ServerHandler = std::function<void(PipeMessage, Respond)>;
++  using ServerHandler = std::function<void(PipeMessage, MiroConnectionBinding&, Respond)>;
+
+   PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s);
+
+@@ -77,6 +77,7 @@
                              WPARAM wParam,
                              LPARAM lParam,
                              BOOL& bHandled) {
@@ -1426,7 +1603,7 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServer
    Stop();
    return 0;
  }
-@@ -114,10 +115,9 @@ LRESULT ServerImpl::OnCommand(UINT uMsg,
+@@ -114,10 +115,9 @@
    UINT uID = LOWORD(wParam);
    switch (uID) {
      case ID_WEASELTRAY_ENABLE_ASCII:
@@ -1439,7 +1616,7 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServer
        return 0;
      default:;
    }
-@@ -153,7 +153,7 @@ DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
+@@ -153,7 +153,7 @@
  }
 
  HWND ServerImpl::Start() {
@@ -1448,17 +1625,40 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServer
    instanceName += getUsername();
    HANDLE hMutexOneInstance = ::CreateMutex(NULL, FALSE, instanceName.c_str());
    bool areYouOK = (::GetLastError() == ERROR_ALREADY_EXISTS ||
-@@ -212,6 +212,9 @@ DWORD ServerImpl::OnStartSession(WEASEL_IPC_COMMAND uMsg,
-                                  DWORD lParam) {
+@@ -187,9 +187,9 @@
+   // auto handler = boost::bind(&ServerImpl::HandlePipeMessage, this);
+   // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
+   //
+-  auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> void {
++  auto listener = [this](PipeMessage msg, MiroConnectionBinding& binding, PipeServer::Respond resp) -> void {
+     std::lock_guard guard(g_api_mutex);
+-    HandlePipeMessage(msg, resp);
++    HandlePipeMessage(msg, binding, resp);
+   };
+   pipeThread = std::make_unique<boost::thread>(
+       [this, &listener]() { channel->Listen(listener); });
+@@ -207,17 +207,14 @@
+   return m_pRequestHandler->FindSession(lParam);
+ }
+
+-DWORD ServerImpl::OnStartSession(WEASEL_IPC_COMMAND uMsg,
+-                                 DWORD wParam,
+-                                 DWORD lParam) {
++DWORD ServerImpl::OnStartSession(WORD protocol, LPWSTR body) {
    if (!m_pRequestHandler)
      return 0;
-+  // Reject an incompatible transport before reading its context payload.
-+  if (LOWORD(wParam) > MIRO_PROTOCOL || HIWORD(wParam) < MIRO_PROTOCOL || !lParam)
-+    return 0;
-   return m_pRequestHandler->AddSession(
-       reinterpret_cast<LPWSTR>(channel->ReceiveBuffer()),
+-  return m_pRequestHandler->AddSession(
+-      reinterpret_cast<LPWSTR>(channel->ReceiveBuffer()),
++  return m_pRequestHandler->AddSession(body,
        [this](std::wstring& msg) -> bool {
-@@ -244,6 +247,7 @@ DWORD ServerImpl::OnKeyEvent(WEASEL_IPC_COMMAND uMsg,
+         *channel << msg;
+         return true;
+-      });
++      }, protocol);
+ }
+
+ DWORD ServerImpl::OnEndSession(WEASEL_IPC_COMMAND uMsg,
+@@ -244,6 +241,7 @@
  DWORD ServerImpl::OnShutdownServer(WEASEL_IPC_COMMAND uMsg,
                                     DWORD wParam,
                                     DWORD lParam) {
@@ -1466,10 +1666,13 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServer
    Stop();
    return 0;
  }
-@@ -266,6 +270,16 @@ DWORD ServerImpl::OnFocusOut(WEASEL_IPC_COMMAND uMsg,
-   return 0;
- }
-
+@@ -263,6 +261,16 @@
+   if (!m_pRequestHandler)
+     return 0;
+   m_pRequestHandler->FocusOut(wParam, lParam);
++  return 0;
++}
++
 +DWORD ServerImpl::OnConfirmErase(WEASEL_IPC_COMMAND, DWORD length, DWORD session) {
 +  if (m_pRequestHandler) m_pRequestHandler->ConfirmErase(length, session);
 +  return 0;
@@ -1477,13 +1680,46 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServer
 +
 +DWORD ServerImpl::OnConfirmCommit(WEASEL_IPC_COMMAND, DWORD id, DWORD session) {
 +  if (m_pRequestHandler) m_pRequestHandler->ConfirmCommit(id, session);
-+  return 0;
-+}
-+
- DWORD ServerImpl::OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
-                                         DWORD wParam,
-                                         DWORD lParam) {
-@@ -402,6 +416,8 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
+   return 0;
+ }
+
+@@ -391,17 +399,42 @@
+   }
+
+ template <typename _Resp>
+-void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
++void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, MiroConnectionBinding& binding, _Resp resp) {
++  if (pipe_msg.Msg==WEASEL_IPC_START_SESSION) {
++    const WORD protocol=MiroNegotiateProtocol(pipe_msg.wParam, pipe_msg.lParam);
++    std::array<wchar_t, WEASEL_IPC_BUFFER_LENGTH> request{};
++    if (!protocol || !m_pRequestHandler ||
++        !MiroHandshakeBody(channel->ReceivedBody(), channel->ReceivedBodyBytes(),request)) {
++      resp(0);
++      return;
++    }
++    // A successful StartSession binds exactly one Rime session to this
++    // accepted pipe. An old Echo/Key/ACK retried after server restart cannot
++    // operate on another client's session, even if numeric IDs collide.
++    if (binding.session && m_pRequestHandler->FindSession(binding.session))
++      m_pRequestHandler->RemoveSession(binding.session);
++    binding.Clear();
++    const DWORD id=OnStartSession(protocol,request.data());
++    if (id) binding={id,protocol};
++    resp(id);
++    return;
++  }
++  if (!binding.Allows(pipe_msg) ||
++      (pipe_msg.lParam && (!m_pRequestHandler || !m_pRequestHandler->FindSession(pipe_msg.lParam)))) {
++    resp(0);
++    return;
++  }
+   DWORD result;
+
+   MAP_PIPE_MSG_HANDLE(pipe_msg.Msg, pipe_msg.wParam, pipe_msg.lParam)
+   PIPE_MSG_HANDLE(WEASEL_IPC_ECHO, OnEcho)
+-  PIPE_MSG_HANDLE(WEASEL_IPC_START_SESSION, OnStartSession)
+   PIPE_MSG_HANDLE(WEASEL_IPC_END_SESSION, OnEndSession)
+   PIPE_MSG_HANDLE(WEASEL_IPC_PROCESS_KEY_EVENT, OnKeyEvent)
    PIPE_MSG_HANDLE(WEASEL_IPC_SHUTDOWN_SERVER, OnShutdownServer)
    PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_IN, OnFocusIn)
    PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_OUT, OnFocusOut)
@@ -1492,6 +1728,49 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServer
    PIPE_MSG_HANDLE(WEASEL_IPC_UPDATE_INPUT_POS, OnUpdateInputPosition)
    PIPE_MSG_HANDLE(WEASEL_IPC_START_MAINTENANCE, OnStartMaintenance)
    PIPE_MSG_HANDLE(WEASEL_IPC_END_MAINTENANCE, OnEndMaintenance)
+@@ -415,6 +448,7 @@
+   PIPE_MSG_HANDLE(WEASEL_IPC_TRAY_COMMAND, OnCommand);
+   END_MAP_PIPE_MSG_HANDLE(result);
+
++  if (pipe_msg.Msg==WEASEL_IPC_END_SESSION) binding.Clear();
+   resp(result);
+ }
+
+@@ -428,7 +462,7 @@
+       boost::this_thread::interruption_point();
+       pipe = _ConnectServerPipe(pname);
+       boost::thread th(
+-          [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
++          [handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
+     } catch (DWORD ex) {
+       _FinalizePipe(pipe);
+     }
+@@ -438,17 +472,23 @@
+
+ PipeServer::ServerRunner PipeServer::GetServerRunner(
+     ServerHandler const& handler) {
+-  return [&handler, this]() { Listen(handler); };
++  return [handler, this]() { Listen(handler); };
+ }
+
+ void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
++  MiroConnectionBinding binding;
+   try {
+     for (;;) {
+       Res msg;
+       _Receive(pipe, &msg, sizeof(msg));
+-      handler(msg, [this, pipe](Msg resp) { _Send(pipe, resp); });
++      handler(msg, binding, [this, pipe](Msg resp) { _Send(pipe, resp); });
+     }
+   } catch (...) {
++    // Release abandoned compositions (including the busy-event handle),
++    // using the same bound, serialized API as a graceful EndSession.
++    if (binding.session) {
++      try { handler({WEASEL_IPC_END_SESSION, 0, binding.session}, binding, [](Msg){}); } catch (...) {}
++    }
+     _FinalizePipe(pipe);
+   }
+ }
 diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
 --- a/WeaselServer/WeaselServer.cpp
 +++ b/WeaselServer/WeaselServer.cpp
@@ -1501,7 +1780,7 @@ diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
  //
  //	WTL MessageLoop 封装了消息循环. 实现了 getmessage/dispatchmessage....
 
-@@ -9,8 +9,9 @@
+@@ -9,14 +9,132 @@
  #include <WeaselUI.h>
  #include <RimeWithWeasel.h>
  #include <WeaselUtility.h>
@@ -1512,10 +1791,10 @@ diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
  #include <ShellScalingApi.h>
  #include <WinUser.h>
  #include <memory>
-@@ -18,6 +19,89 @@
+ #include <atlstr.h>
  #pragma comment(lib, "Shcore.lib")
  CAppModule _Module;
-
++
 +// Exercise the native commit path without registering a TIP, starting a
 +// server, talking to a live IPC endpoint, or injecting a previous answer.
 +static int CheckSegments() {
@@ -1595,22 +1874,56 @@ diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
 +  service.ConfirmCommit(last, id); // duplicate cannot publish/count again
 +  confirmed=confirmed && stats()==learned;
 +  service.RemoveSession(id);
++  // Published protocol-1 clients cannot acknowledge host writes. Even a
++  // forged current capability must not activate local context or learning.
++  id = service.AddSession(request, {}, 1);
++  bool legacy = id != 0;
++  const auto oldId = id;
++  const auto oldStats = stats();
++  for (DWORD caps : {0x4D13u, 0x4D14u, 0u}) {
++    if (!id) break;
++    service.FocusIn(caps, id);
++    service.SetOption(id, "ascii_mode", false);
++    for (auto raw : {"beijing","shijian","jingli"}) {
++      for (char ch : std::string(raw)) press(ch);
++      press('2');
++      legacy = legacy && response.find(L"commit=")!=std::wstring::npos &&
++          response.find(L"commit.miro=")==std::wstring::npos &&
++          response.find(L"ctx.miro=")==std::wstring::npos;
++      service.ConfirmCommit(1, id);
++      service.ConfirmErase(1, id);
++    }
++    service.FocusOut(0, id);
++  }
++  legacy = legacy && stats()==oldStats;
++  service.RemoveSession(id);
++  id = service.AddSession(request, {}, 2);
++  legacy = legacy && id && id!=oldId && !service.FindSession(oldId);
++  if (id) {
++    service.FocusIn(0x4D13, id);
++    service.SetOption(id, "ascii_mode", false);
++    for (char ch : std::string("beijing")) press(ch);
++    press('2');
++    legacy = legacy && response.find(L"commit=")!=std::wstring::npos &&
++        response.find(L"commit.miro=")==std::wstring::npos && stats()==oldStats;
++    service.RemoveSession(id);
++  }
 +  service.Finalize();
-+  return !ok ? 12 : !contrast ? 13 : !staged ? 14 : !confirmed ? 15 : 0;
++  return !ok ? 12 : !contrast ? 13 : !staged ? 14 : !confirmed ? 15 : !legacy ? 16 : 0;
 +}
-+
+
  int WINAPI _tWinMain(HINSTANCE hInstance,
                       HINSTANCE /*hPrevInstance*/,
-                      LPTSTR lpstrCmdLine,
-@@ -63,6 +147,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
+@@ -63,6 +181,8 @@
    hRes = _Module.Init(NULL, hInstance);
    ATLASSERT(SUCCEEDED(hRes));
 
 +  if (!wcscmp(L"/test-segments", lpstrCmdLine)) return CheckSegments();
++  if (wcscmp(L"/q", lpstrCmdLine) && wcscmp(L"/quit", lpstrCmdLine) && MiroSetupDetached()) return 16;
    if (!wcscmp(L"/userdir", lpstrCmdLine)) {
      CreateDirectory(WeaselUserDataPath().c_str(), NULL);
      WeaselServerApp::explore(WeaselUserDataPath());
-@@ -87,29 +172,15 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
+@@ -87,29 +207,15 @@
 
    // command line option /q stops the running server
    bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
@@ -2810,7 +3123,15 @@ diff --git a/WeaselTSF/ThreadMgrEventSink.cpp b/WeaselTSF/ThreadMgrEventSink.cpp
 diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
 --- a/WeaselTSF/WeaselTSF.cpp
 +++ b/WeaselTSF/WeaselTSF.cpp
-@@ -20,6 +20,14 @@ static void error_message(const WCHAR* msg) {
+@@ -1,6 +1,7 @@
+ ﻿#include "stdafx.h"
+
+ #include <WeaselIPCData.h>
++#include <WeaselUtility.h>
+ #include <thread>
+ #include <shellapi.h>
+ #include <tlhelp32.h>
+@@ -20,6 +21,14 @@
  }
 
  WeaselTSF::WeaselTSF() {
@@ -2825,7 +3146,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
    _cRef = 1;
 
    _dwThreadMgrEventSinkCookie = TF_INVALID_COOKIE;
-@@ -32,12 +40,13 @@ WeaselTSF::WeaselTSF() {
+@@ -32,12 +41,13 @@
 
    _fCUASWorkaroundTested = _fCUASWorkaroundEnabled = FALSE;
 
@@ -2840,7 +3161,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
    DllRelease();
  }
 
-@@ -56,6 +65,8 @@ STDMETHODIMP WeaselTSF::QueryInterface(REFIID riid, void** ppvObject) {
+@@ -56,6 +66,8 @@
      *ppvObject = (ITfThreadMgrEventSink*)this;
    else if (IsEqualIID(riid, IID_ITfTextEditSink))
      *ppvObject = (ITfTextEditSink*)this;
@@ -2849,7 +3170,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
    else if (IsEqualIID(riid, IID_ITfTextLayoutSink))
      *ppvObject = (ITfTextLayoutSink*)this;
    else if (IsEqualIID(riid, IID_ITfKeyEventSink))
-@@ -97,7 +108,10 @@ STDMETHODIMP WeaselTSF::Activate(ITfThreadMgr* pThreadMgr,
+@@ -97,7 +109,10 @@
  }
 
  STDMETHODIMP WeaselTSF::Deactivate() {
@@ -2861,7 +3182,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
 
    _InitTextEditSink(com_ptr<ITfDocumentMgr>());
 
-@@ -110,13 +124,14 @@ STDMETHODIMP WeaselTSF::Deactivate() {
+@@ -110,13 +125,14 @@
 
    _UninitCompartment();
 
@@ -2877,7 +3198,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
 
    return S_OK;
  }
-@@ -128,6 +143,8 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
+@@ -128,6 +144,8 @@
    com_ptr<ITfDocumentMgr> pDocMgrFocus;
    _activateFlags = dwFlags;
 
@@ -2886,7 +3207,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
    _pThreadMgr = pThreadMgr;
    _tfClientId = tfClientId;
 
-@@ -173,7 +190,7 @@ ExitError:
+@@ -173,7 +191,7 @@
 
  STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
    std::wstring _ToggleImeOnOpenClose{};
@@ -2895,7 +3216,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
                      L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
    _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
    if (m_client.Echo()) {
-@@ -186,6 +203,9 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+@@ -186,6 +204,9 @@
    return S_OK;
  }
  STDMETHODIMP WeaselTSF::OnKillThreadFocus() {
@@ -2905,7 +3226,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
    _AbortComposition();
    return S_OK;
  }
-@@ -200,11 +220,11 @@ BOOL WeaselTSF::_InitThreadFocusSink() {
+@@ -200,11 +221,11 @@
    return TRUE;
  }
  void WeaselTSF::_UninitThreadFocusSink() {
@@ -2921,7 +3242,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
  }
 
  STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
-@@ -225,6 +245,7 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
+@@ -225,6 +246,7 @@
  }
 
  void WeaselTSF::_Reconnect() {
@@ -2929,7 +3250,11 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
    m_client.Disconnect();
    m_client.Connect(NULL);
    m_client.StartSession();
-@@ -242,34 +263,12 @@ bool WeaselTSF::_EnsureServerConnected() {
+@@ -239,37 +261,16 @@
+
+ bool WeaselTSF::_EnsureServerConnected() {
+   if (!m_client.Echo()) {
++    if (MiroSetupDetached()) return false;
      _Reconnect();
      retry++;
      if (retry >= 6) {
@@ -2956,7 +3281,7 @@ diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
 -        std::thread th([dir, this]() {
 -          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
 +      HANDLE hMutex = CreateMutex(NULL, TRUE, L"MiroPinyin.ExclusiveDeploy");
-+      if (hMutex && GetLastError() != ERROR_ALREADY_EXISTS && !m_client.Echo()) {
++      if (hMutex && GetLastError() != ERROR_ALREADY_EXISTS && !m_client.Echo() && !MiroSetupDetached()) {
 +        auto dir = _GetRootDir();
 +        if (!dir.empty())
 +          ShellExecuteW(NULL, L"open", (dir + L"\\MiroServer.exe").c_str(),
@@ -4375,7 +4700,21 @@ diff --git a/WeaselTSF/TextEditSink.cpp b/WeaselTSF/TextEditSink.cpp
 diff --git a/WeaselIPCServer/WeaselServerImpl.h b/WeaselIPCServer/WeaselServerImpl.h
 --- a/WeaselIPCServer/WeaselServerImpl.h
 +++ b/WeaselIPCServer/WeaselServerImpl.h
-@@ -59,6 +59,8 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <WeaselIPC.h>
++#include <MiroProtocol.h>
+ #include <map>
+ #include <Winnt.h>   // for security attributes constants
+ #include <aclapi.h>  // for ACL
+@@ -53,12 +54,14 @@
+                                  BOOL& bHandled);
+   DWORD OnCommand(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+   DWORD OnEcho(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+-  DWORD OnStartSession(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
++  DWORD OnStartSession(WORD protocol, LPWSTR body);
+   DWORD OnEndSession(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+   DWORD OnKeyEvent(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
    DWORD OnShutdownServer(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
    DWORD OnFocusIn(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
    DWORD OnFocusOut(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
@@ -4384,6 +4723,15 @@ diff --git a/WeaselIPCServer/WeaselServerImpl.h b/WeaselIPCServer/WeaselServerIm
    DWORD OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
                                DWORD wParam,
                                DWORD lParam);
+@@ -97,7 +100,7 @@
+  private:
+   void _Finailize();
+   template <typename _Resp>
+-  void HandlePipeMessage(PipeMessage pipe_msg, _Resp resp);
++  void HandlePipeMessage(PipeMessage pipe_msg, MiroConnectionBinding& binding, _Resp resp);
+
+   std::unique_ptr<PipeServer> channel;
+   std::unique_ptr<boost::thread> pipeThread;
 diff --git a/WeaselUI/d2d.h b/WeaselUI/d2d.h
 --- a/WeaselUI/d2d.h
 +++ b/WeaselUI/d2d.h
@@ -4462,3 +4810,121 @@ diff --git a/WeaselIPC/Committer.cpp b/WeaselIPC/Committer.cpp
 +      m_pTarget->p_context->miroCommitId = id;
    }
  }
+diff --git a/include/MiroProtocol.h b/include/MiroProtocol.h
+new file mode 100644
+--- /dev/null
++++ b/include/MiroProtocol.h
+@@ -0,0 +1,63 @@
++#pragma once
++#include <WeaselIPC.h>
++#include <array>
++#include <cstring>
++#include <string_view>
++
++namespace weasel {
++constexpr WORD MIRO_LEGACY_PROTOCOL = 1;
++constexpr DWORD MiroBuildId(DWORD major, DWORD minor, DWORD patch) {
++  return (major << 20) | (minor << 10) | patch;
++}
++// The response is a session ID, not a selected-version negotiation.
++// Require exact published wire contracts; accepting arbitrary ranges would
++// silently disagree with clients about capabilities and response format.
++inline WORD MiroNegotiateProtocol(DWORD requested, DWORD build) {
++  const WORD lo=LOWORD(requested), hi=HIWORD(requested);
++  if (lo != hi) return 0;
++  if (lo==MIRO_LEGACY_PROTOCOL && build>=MiroBuildId(1,6,0) && build<=MiroBuildId(1,6,2)) return lo;
++  if (lo==MIRO_PROTOCOL && build>=MiroBuildId(1,6,3) && build<=MIRO_BUILD) return lo;
++  return 0;
++}
++// A StartSession body is the exact UTF-16 text written by both client
++// versions. Never parse residual bytes from a prior pipe message.
++inline bool MiroHandshakeBody(const char* bytes, size_t size,
++                              std::array<wchar_t, WEASEL_IPC_BUFFER_LENGTH>& out) {
++  if (!bytes || !size || size % sizeof(wchar_t) || size >= out.size()*sizeof(wchar_t)) return false;
++  out.fill(0);
++  memcpy(out.data(), bytes, size);
++  const std::wstring_view text(out.data(), size/sizeof(wchar_t));
++  constexpr std::wstring_view first=L"action=session\nsession.client_app=";
++  if (text.find(L'\0')!=std::wstring_view::npos || text.substr(0, first.size())!=first) return false;
++  const auto end=text.find(L'\n',first.size());
++  if (end==std::wstring_view::npos || end==first.size() || end-first.size()>=MAX_PATH) return false;
++  const auto tail=text.substr(end+1);
++  return tail==L"session.client_type=tsf\n.\n" || tail==L"session.client_type=ime\n.\n";
++}
++struct MiroConnectionBinding {
++  DWORD session=0;
++  WORD protocol=0;
++  bool Owns(DWORD id) const { return session && protocol && id==session; }
++  void Clear() { session=0; protocol=0; }
++  bool Allows(PipeMessage msg) const {
++    switch(msg.Msg) {
++      // Version negotiation is checked separately before any body is read.
++      case WEASEL_IPC_START_SESSION: return false;
++      case WEASEL_IPC_CONFIRM_ERASE:
++      case WEASEL_IPC_CONFIRM_COMMIT: return protocol==MIRO_PROTOCOL && Owns(msg.lParam);
++      case WEASEL_IPC_ECHO: case WEASEL_IPC_END_SESSION:
++      case WEASEL_IPC_PROCESS_KEY_EVENT: case WEASEL_IPC_FOCUS_IN:
++      case WEASEL_IPC_FOCUS_OUT: case WEASEL_IPC_UPDATE_INPUT_POS:
++      case WEASEL_IPC_COMMIT_COMPOSITION: case WEASEL_IPC_CLEAR_COMPOSITION:
++      case WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE:
++      case WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE:
++      case WEASEL_IPC_CHANGE_PAGE: return Owns(msg.lParam);
++      // Existing manager/deployer/tray control traffic is sessionless.
++      case WEASEL_IPC_SHUTDOWN_SERVER: case WEASEL_IPC_START_MAINTENANCE:
++      case WEASEL_IPC_END_MAINTENANCE: return msg.lParam==0;
++      case WEASEL_IPC_TRAY_COMMAND: return msg.lParam==0 || Owns(msg.lParam);
++      default: return false;
++    }
++  }
++};
++}  // namespace weasel
+diff --git a/include/PipeChannel.h b/include/PipeChannel.h
+--- a/include/PipeChannel.h
++++ b/include/PipeChannel.h
+@@ -16,6 +16,7 @@
+     std::unique_ptr<char[]> buffer;
+     std::unique_ptr<Stream> write_stream;
+     bool has_body;
++    size_t received_body_bytes=0;
+
+     ChannelContext(size_t bs)
+         : buffer(std::make_unique<char[]>(bs)), has_body(false) {}
+@@ -135,6 +136,8 @@
+   char* SendBuffer() const { return _GetContext()->buffer.get() + _MsgSize; }
+
+   char* ReceiveBuffer() const { return _GetContext()->buffer.get() + _ResSize; }
++  const char* ReceivedBody() const { return _GetContext()->buffer.get(); }
++  size_t ReceivedBodyBytes() const { return _GetContext()->received_body_bytes; }
+
+   template <typename _TyHandler>
+   bool HandleResponseData(_TyHandler const& handler) {
+diff --git a/WeaselIPC/PipeChannel.cpp b/WeaselIPC/PipeChannel.cpp
+--- a/WeaselIPC/PipeChannel.cpp
++++ b/WeaselIPC/PipeChannel.cpp
+@@ -86,19 +86,23 @@
+ }
+
+ void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
++  auto ctx = _GetContext();
++  ctx->received_body_bytes = 0;
+   DWORD lread;
+   BOOL success = ::ReadFile(pipe, msg, rec_len, &lread, NULL);
+   if (!success) {
+     _ThrowIfNot(ERROR_MORE_DATA);
+-
+-    auto ctx = _GetContext();
++    if (lread != rec_len) _ThrowCode(ERROR_INVALID_DATA);
+     memset(ctx->buffer.get(), 0, buff_size);
+     success = ::ReadFile(pipe, ctx->buffer.get(), buff_size, &lread, NULL);
+     if (!success) {
+       _ThrowLastError;
+     }
++    ctx->received_body_bytes = lread;
++  } else if (lread != rec_len) {
++    _ThrowCode(ERROR_INVALID_DATA);
+   }
+-  _GetContext()->has_body = false;
++  ctx->has_body = false;
+ }
+
+ HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {

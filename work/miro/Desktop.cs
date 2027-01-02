@@ -104,7 +104,7 @@ internal static class Desktop {
                 manager.Detect();
                 var options=manager.Testing?manager.Load():manager.ReadCurrent();
                 if(!manager.Installed)options.Smart=manager.LegacySmartDefault()??File.Exists(Path.Combine(manager.Root,Manager.Model));
-                return new {ready=manager.Testing||!manager.NeedsInstall,current=manager.Current(),enhanced=manager.Enhanced,version=Manager.DisplayVersion,
+                return new {ready=manager.Testing||!manager.NeedsInstall,current=manager.Current(),enhanced=manager.Enhanced,version=manager.InstalledDisplayVersion,targetVersion=Manager.DisplayVersion,awaitingRelease=manager.AwaitingReleaseActivation,
                     upgrading=!manager.Testing&&manager.Installed&&manager.Ready&&manager.NeedsInstall,
                     canRestore=manager.CanRestoreLegacy,shared=manager.SharedOffer,updates=manager.ShowUpdates,cached=manager.CachedUpdate(),
                     legacy=manager.LegacyUpgrade,options,documents=manager.Documents(),
@@ -113,6 +113,7 @@ internal static class Desktop {
                     log=File.Exists(manager.Log)?string.Join("\n",File.ReadLines(manager.Log).TakeLast(10).Reverse()):"",
                     backups=Directory.Exists(manager.Backups)?Directory.GetFiles(manager.Backups,"*.zip").Select(Path.GetFileName).OrderDescending().ToArray():Array.Empty<string>()};
             case "install":
+                if(manager.AwaitingReleaseActivation)throw new InvalidOperationException("请通过更新页重试已签名的安装包。");
                 message=manager.Install(data["settings"]!.Deserialize<Options>()!,data["smartOverride"]?.GetValue<bool>()).GetAwaiter().GetResult();
                 manager.LegacyUpgrade=false;
                 break;

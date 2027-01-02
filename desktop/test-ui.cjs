@@ -109,6 +109,50 @@ require('node:fs').mkdirSync(output,{recursive:true});
   assert.equal(await page.getByRole('button',{name:'立即更新',exact:true}).count(),1);
   await page.evaluate(()=>{invoke=previousInvoke;delete window.previousInvoke;state.cached=release=null;});
   console.log('PASS failed/cancelled check and missing cached package clear stale actions, verified recheck restores offer');
+  // After a released older updater closes its UI and starts the signed
+  // target, the target must display the actual active version and its wait.
+  await page.evaluate(()=>{
+    window.beforeHandoff={state:structuredClone(state),release,invoke};
+    const cached={available:true,downloaded:true,pending:true,approved:true,version:'1.6.4',size:100,reason:'请正常关闭记事本后重试。'};
+    state={...state,ready:false,upgrading:true,awaitingRelease:true,version:'1.6.0',targetVersion:'1.6.4',cached};
+    release=cached;
+    window.handoffCalls=[];
+    invoke=async(_,args)=>{
+      handoffCalls.push(args.action);
+      if(args.action==='software-install')return {restart:true};
+      if(args.action==='software-restart')return {deferred:true,version:'1.6.4',installedVersion:'1.6.0',reason:'请正常关闭记事本后重试。'};
+      if(args.action==='status')return {...state,cached:null};
+      throw Error(args.action);
+    };
+    draw(6);
+  });
+  assert.match(await page.locator('article p').allTextContents().then(lines=>lines.join(' ')),/当前已安装版本 1.6.0.*目标版本 1.6.4.*尚未安装/s);
+  assert.equal(await page.getByRole('button',{name:'检查更新',exact:true}).count(),0);
+  assert.equal(await page.locator('#apply').textContent(),'继续更新');
+  await page.getByRole('button',{name:'重试安装',exact:true}).click();
+  assert.match(await page.locator('dialog p').textContent(),/无需再次下载/);
+  await page.getByRole('button',{name:'继续',exact:true}).click();
+  await page.getByText('等待输入结束',{exact:true}).waitFor();
+  await page.locator('dialog button').first().click();
+  assert.deepEqual(await page.evaluate(()=>handoffCalls),['software-install','software-restart']);
+  await page.getByRole('button',{name:'稍后安装',exact:true}).click();
+  assert.match(await page.locator('dialog p').textContent(),/正常关闭设置中心/);
+  await page.locator('dialog button').first().click();
+  // The global footer must go through the signed update route, not the
+  // ordinary direct installer operation.
+  await page.locator('#apply').click();
+  await page.getByText('重试安装 1.6.4',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'取消',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>handoffCalls),['software-install','software-restart']);
+  await page.evaluate(async()=>await load(true));
+  assert.equal(await page.getByRole('button',{name:'重试安装',exact:true}).count(),0);
+  assert.match(await page.locator('article p').allTextContents().then(lines=>lines.join(' ')),/无法重新校验/);
+  await page.locator('#apply').click();
+  await page.getByText('无法继续安装',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'关闭',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>handoffCalls),['software-install','software-restart','status']);
+  await page.evaluate(()=>{({state,release,invoke}=beforeHandoff);delete window.beforeHandoff;draw(6)});
+  console.log('PASS verified target wait page, actual old version, signed retry route and missing-cache guard');
   await page.evaluate(()=>{state.canRestore=true;state.shared=true;draw(7)});
   await page.getByRole('button',{name:'停用小狼毫全机自启'}).click();
   assert.match(await page.locator('dialog p').textContent(),/所有账户/);

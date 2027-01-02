@@ -55,19 +55,54 @@ jobs:
         timeout-minutes: 30
         shell: pwsh
         run: ./work/miro/build.ps1 -RebuildWindow
+      - name: Verify old protocol client reconnection on isolated private pipe
+        shell: pwsh
+        run: |
+          python -X utf8 work/miro/tests/prepare-legacy-protocol.py
+          if($LASTEXITCODE){throw 'Legacy source fixture failed'}
+          $legacy=(Get-Content -LiteralPath dist/legacy-protocol-ci/source-path.txt -Raw).Trim()
+          ./work/miro/tests/protocol-compat.ps1 -LegacySource $legacy -Source dist/independent-018/src -Boost work/full/boost_1_86_0
       - name: Verify update manifest
         shell: pwsh
-        run: ./work/miro/tests/manifest.ps1 -Destination (Resolve-Path dist)
+        run: ./work/miro/tests/manifest.ps1 -Destination (Resolve-Path dist) -RequireSetup
       - uses: actions/upload-artifact@v4
         with:
           name: MiroPinyin-win-x64
           if-no-files-found: error
           path: |
             dist/MiroPinyin.exe
+            dist/MiroPinyin-Setup.exe
             dist/SHA256SUMS.txt
+  setup_acceptance:
+    # Registry/profile changes occur only on disposable hosted Windows guests.
+    if: github.repository == 'Misakamiro/MiroPinyin'
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fresh, upgrade]
+    env:
+      MIRO_SETUP_ACCEPTANCE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: MiroPinyin-win-x64
+          path: dist
+      - name: Prepare WebView2 automation for old release
+        if: matrix.mode == 'upgrade'
+        shell: pwsh
+        run: npm install --no-save --ignore-scripts playwright-core@1.56.1
+      - name: Verify real Setup, standard uninstall and no-reboot reinstallation
+        shell: pwsh
+        run: ./work/miro/tests/setup-guest/run.ps1 -Destination (Resolve-Path dist) -Mode '${{ matrix.mode }}'
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, setup_acceptance]
     runs-on: windows-2022
     permissions:
       contents: write
@@ -84,7 +119,7 @@ jobs:
         env:
           MIRO_UPDATE_SIGNING_KEY: ${{ secrets.MIRO_UPDATE_SIGNING_KEY }}
           MIRO_UPDATE_PUBLIC_KEY: ${{ vars.MIRO_UPDATE_PUBLIC_KEY }}
-        run: ./work/miro/ci/sign.ps1 -Tag $env:GITHUB_REF_NAME -Directory (Resolve-Path dist)
+        run: ./work/miro/ci/sign.ps1 -Tag $env:GITHUB_REF_NAME -Directory (Resolve-Path dist) -RequireSetup
       - name: Publish verified release
         shell: bash
         working-directory: dist
@@ -96,8 +131,31 @@ jobs:
           notes=(--generate-notes)
           if [[ -f "../docs/releases/$TAG.md" ]]; then notes=(--notes-file "../docs/releases/$TAG.md"); fi
           gh release create "$TAG" --draft --repo "$GITHUB_REPOSITORY" --verify-tag --title "Miro 拼音 $TAG" "${notes[@]}"
-          gh release upload "$TAG" MiroPinyin.exe SHA256SUMS.txt release.json release.sig --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" MiroPinyin.exe MiroPinyin-Setup.exe SHA256SUMS.txt release.json release.sig --repo "$GITHUB_REPOSITORY"
           gh release download "$TAG" -D verify --repo "$GITHUB_REPOSITORY"
-          for f in MiroPinyin.exe SHA256SUMS.txt release.json release.sig; do cmp "$f" "verify/$f"; done
+          for f in MiroPinyin.exe MiroPinyin-Setup.exe SHA256SUMS.txt release.json release.sig; do cmp "$f" "verify/$f"; done
           gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
+  published_online_acceptance:
+    # This is an actual public signed upgrade, separate from pre-release Setup tests.
+    if: github.repository == 'Misakamiro/MiroPinyin' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [release]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      MIRO_SETUP_ACCEPTANCE: '1'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: MiroPinyin-win-x64
+          path: dist
+      - name: Prepare WebView2 automation
+        shell: pwsh
+        run: npm install --no-save --ignore-scripts playwright-core@1.56.1
+      - name: Public signed update from 1.6.0 with real old TIPs still loaded
+        shell: pwsh
+        run: ./work/miro/tests/setup-guest/run.ps1 -Destination (Resolve-Path dist) -Mode online

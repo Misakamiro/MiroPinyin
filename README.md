@@ -98,6 +98,6 @@ Get-FileHash -Algorithm SHA256 .\MiroPinyin.exe
 
 Windows 输入组件基于[小狼毫 0.18.0 补丁](work/miro/ci/weasel-0.18.0.patch)和 librime 1.18.0。设置中心使用 Rust 和 Tauri，通过本机管道连接 .NET 管理器。
 
-[构建与发布](docs/build.md) · [回归与性能测试](docs/tests.md) · [模型评分时限](docs/independent-preview.md#水杉评分超时后如何恢复) · [模型和许可](docs/model-notice.md)
+[构建与发布](docs/build.md) · [回归与性能测试](docs/tests.md) · [Setup 与平滑更新开发候选](docs/setup-and-update.md) · [模型评分时限](docs/independent-preview.md#水杉评分超时后如何恢复) · [模型和许可](docs/model-notice.md)
 
 项目使用 [Rime](https://github.com/rime/librime)、[小狼毫](https://github.com/rime/weasel)、[雾凇拼音](https://github.com/iDvel/rime-ice)、[万象](https://github.com/amzxyz/rime-wanxiang-data)、[水杉](https://github.com/metasequoiaime/chinese-ime-lm) 和 Rose 拼音索引。小狼毫及其修改部分遵循 [GPL-3.0](work/miro/resources/COPYING)。

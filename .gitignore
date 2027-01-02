@@ -40,6 +40,7 @@
 !/work/miro/engine/
 /work/miro/engine/target/
 !/work/miro/ci/
+!/work/miro/setup/
 !/work/miro/game-anchor-test.cpp
 **/__pycache__/
 **/*.userdb/

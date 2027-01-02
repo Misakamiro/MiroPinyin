@@ -5,3 +5,6 @@
 *.ico binary
 *.pdf binary
 *.png binary
+
+# Preserve verified upstream translator bytes (including comment whitespace).
+work/miro/setup/ChineseSimplified.isl whitespace=-blank-at-eol

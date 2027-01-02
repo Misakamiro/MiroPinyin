@@ -238,6 +238,8 @@ partial class MainWindow:Window {
 static class Program {
     [STAThread] public static int Main(string[] args){
         var arg=args.FirstOrDefault();
+        bool backgroundHandoff=false,legacyAmbiguous=false;
+        Manager? handoffManager=null;
         try{
             if(arg=="--register-runtime"||arg=="--revert-runtime")return Manager.RegisterRuntime(arg=="--revert-runtime",args);
             if(arg=="--disable-shared"||arg=="--restore-shared")return Manager.SharedStartup(arg=="--restore-shared");
@@ -246,14 +248,22 @@ static class Program {
             bool legacy=arg=="--updated",approved=arg=="--apply-release";
             if(legacy){legacy=Manager.FinishUpdate(args);arg=null;}
             if(approved){
-                if(args.Length!=2||!int.TryParse(args[1],out var parentId))return 2;
-                try{using var parent=Process.GetProcessById(parentId);if(!parent.WaitForExit(30000))return 3;}
+                if(!Manager.TryReadUpdateHandoff(args,out var parentId,out backgroundHandoff,out legacyAmbiguous))return 2;
+                try{
+                    using var parent=Process.GetProcessById(parentId);
+                    if(!parent.WaitForExit(30000)){
+                        if(!backgroundHandoff)MessageBox.Show("旧设置中心尚未退出。更新包已保留，请关闭设置中心后重试。","Miro 拼音");
+                        return 3;
+                    }
+                }
                 catch(ArgumentException){}
             }
             if(arg=="--test"){
                 var dir=Directory.CreateTempSubdirectory("Miro-Test-").FullName;
                 var test=new Manager(dir);var opt=new Options{Smart=false};
                 Manager.TestSoftware(dir);
+                Manager.VerifyUpdateHandoff();
+                Manager.TestSetupContracts();
                 Manager.VerifyRegistrationRecovery();
                 Manager.VerifyMigrationOptions();
                 Manager.VerifyUnmanagedRecovery();
@@ -340,10 +350,18 @@ static class Program {
                 return 0;
             }
             using var mutex=new Mutex(true,@"Local\MiroPinyin.Manager",out var own);
-            if(!own)return 0;
+            bool setupCommand=arg is "--setup-install" or "--setup-uninstall" or "--setup-open" or "--setup-refresh";
+            if(!own){
+                if(approved&&!backgroundHandoff)MessageBox.Show("另一个设置中心正在运行，更新包已保留。请关闭设置中心后重试。","Miro 拼音");
+                // Installer and uninstaller must never report success if the engine did not run.
+                if(arg=="--setup-open")MessageBox.Show("Miro 拼音设置中心正在运行，请切换到已有窗口，或稍后再打开。","Miro 拼音");
+                return setupCommand&&arg!="--setup-open"||approved&&!backgroundHandoff?4:0;
+            }
             var m=new Manager();
+            if(setupCommand)return m.RunSetupCommand(args,mutex);
+            if(approved)handoffManager=m;
             if(arg is "--update" or "--check-background"){
-                if(m.HasPendingActivation||!m.Ready||!Manager.Self.Equals(m.Stable,StringComparison.OrdinalIgnoreCase))return 0;
+                if(m.SetupDetached||m.HasPendingActivation||!m.Ready||!Manager.Self.Equals(m.Stable,StringComparison.OrdinalIgnoreCase))return 0;
                 try{
                     if(arg=="--update")m.Auto().GetAwaiter().GetResult();
                     else if(m.BackgroundCheck().GetAwaiter().GetResult() is string version){
@@ -354,8 +372,23 @@ static class Program {
                 }catch(Exception ex){m.Note("后台检查失败。"+ex.Message);return 1;}
             }
             if(approved){
-                if(!m.ApprovedPackage())return 2;
-                if(!m.TryAcceptUpdate())return 0;
+                if(m.SetupDetached||!m.ApprovedPackage())return 2;
+                if(legacyAmbiguous&&m.LegacyConsentLooksBackground())backgroundHandoff=true;
+                var attempted=m.TryAcceptUpdate();
+                if(backgroundHandoff){
+                    // The earlier foreground consent is retained for a wait;
+                    // scheduled retries must not repeatedly open a window.
+                    if(attempted.Disposition!=Manager.UpdateDisposition.Installed)m.Note(attempted.Message);
+                    return attempted.Disposition==Manager.UpdateDisposition.Failed?1:0;
+                }
+                m.ShowUpdates=true;
+                if(attempted.Disposition!=Manager.UpdateDisposition.Installed){
+                    m.Note(attempted.Message);
+                    // This is the verified target manager, not the old one.
+                    // Keep its update page visible while the old runtime is
+                    // still active; retry will validate the cached package.
+                    return Desktop.Run(m);
+                }
                 arg=null;
             }
             if(arg=="--updates"){m.ShowUpdates=true;arg=null;}
@@ -363,7 +396,10 @@ static class Program {
                 m.LegacyUpgrade=legacy;
                 if(m.HasPendingActivation)m.RecoverActivation();
                 if(m.RedirectToInstalled(mutex))return 0;
-                if(legacy&&!Manager.Preview&&m.NeedsInstall)m.TryAcceptUpdate();
+                if(legacy&&!Manager.Preview&&m.NeedsInstall&&!m.SetupDetached){
+                    var attempted=m.TryAcceptUpdate();
+                    if(attempted.Disposition!=Manager.UpdateDisposition.Installed)m.ShowUpdates=true;
+                }
                 return Desktop.Run(m);
             }
             if(arg!="--render")return 2;
@@ -372,7 +408,9 @@ static class Program {
             if(arg=="--render"){window.Render(Environment.CurrentDirectory);return 0;}
             return app.Run(window);
         }catch(Exception e){
-            if(arg==null||arg=="--apply-release")MessageBox.Show(e.Message,"Miro 拼音");
+            if(backgroundHandoff){
+                try{handoffManager?.Note("后台更新未完成，已保留原版本。"+e.Message);}catch(IOException){}catch(UnauthorizedAccessException){}
+            }else if(arg==null||arg=="--apply-release")MessageBox.Show(e.Message,"Miro 拼音");
             else if(arg is "--test" or "--render" or "--schedule")File.WriteAllText("failure.txt",e.ToString());
             return 1;
         }

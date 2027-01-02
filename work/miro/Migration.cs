@@ -15,13 +15,14 @@ public sealed partial class Manager {
     string Journal=>Path.Combine(Home,"activation.json");
     string ParentDir=>Path.GetDirectoryName(Root)!;
     string Staging(string id)=>Path.Combine(ParentDir,"Miro-Test-"+Guid.ParseExact(id,"N").ToString("N"));
-    record Activation(string Id,string Target,string Previous,bool HadData,bool HadOptions,bool Committed=false,Legacy? LegacyBefore=null,bool WasIndependent=false);
+    record Activation(string Id,string Target,string Previous,bool HadData,bool HadOptions,bool Committed=false,Legacy? LegacyBefore=null,bool WasIndependent=false,bool Reattaching=false);
     void Record(Activation phase)=>Put(Journal,JsonSerializer.Serialize(phase));
     Activation ReadPhase()=>JsonSerializer.Deserialize<Activation>(File.ReadAllText(Journal))!;
     string PendingHint(){
         if(Testing)return "";
-        if(File.Exists(Journal))return "上次切换尚未完成，请恢复后继续。";
-        if(File.Exists(Consent))return "更新已准备好，等待输入结束或旧应用退出后切换。";
+        if(File.Exists(Journal))return "上次切换尚未完成，请恢复后继续。"+(PendingUpdateMessage??"");
+        if(PendingUpdateMessage!=null)return "新版已准备好，尚未安装。"+PendingUpdateMessage;
+        if(File.Exists(Consent))return "新版已下载并校验，尚未安装；可在更新页立即重试或等待空闲安装。";
         if(Installed&&Ready&&Path.GetFileName(Bin)!=RuntimeId)
             return "更新会保留现有设置、词库和学习记录。"+(LegacyRetryNeeded()?"更新后将重试停用旧小狼毫及旧词库任务，可能需要再次确认管理员权限。":"");
         var hint=Installed?OldClientHint():"";
@@ -248,6 +249,7 @@ public sealed partial class Manager {
     void CompleteActivation(Activation phase){
         if(phase.LegacyBefore!=null&&!File.Exists(LegacyFile))
             Put(LegacyFile,JsonSerializer.Serialize(phase.LegacyBefore));
+        if(phase.Reattaching)ClearSetupDetached();
         File.Delete(Consent);
         File.Delete(Journal);
     }
@@ -255,6 +257,7 @@ public sealed partial class Manager {
         if(!File.Exists(Journal))return;
         var phase=ReadPhase();
         if(phase.Committed){
+            if(phase.Reattaching)ClearSetupDetached();
             if(!Testing){
                 Detect();
                 var registration=ReadRegistration();
@@ -270,6 +273,7 @@ public sealed partial class Manager {
             }
             return;
         }
+        if(phase.Reattaching)MarkSetupDetached();
         if(!Testing){
             EnsureIdle();
             Detect();
@@ -279,6 +283,7 @@ public sealed partial class Manager {
                 throw new IOException("安装版本或组件注册状态已变化，已保留恢复数据。");
             if(phase.LegacyBefore!=null)ResumeLegacy(phase.LegacyBefore);
             if(Bin!=""&&EqualRegistration(Path.GetFileName(Bin),phase.Target)){
+                if(phase.Reattaching&&Ready)DisableSetupProfile();
                 StopCore(Bin);
                 if(phase.Previous==""&&Ready)Exec(Deployer,"/disable-miro");
             }
@@ -298,7 +303,7 @@ public sealed partial class Manager {
         RestoreInput(phase);
         if(!Testing){
             Detect();
-            if(phase.Previous!=""&&Ready&&(phase.HadOptions||phase.WasIndependent))StartCore(Bin);
+            if(!phase.Reattaching&&phase.Previous!=""&&Ready&&(phase.HadOptions||phase.WasIndependent))StartCore(Bin);
         }
         File.Delete(Journal);
     }
@@ -312,19 +317,44 @@ public sealed partial class Manager {
         using var child=Launch(Stable,ShowUpdates?["--updates"]:[]);
         return true;
     }
-    internal bool TryAcceptUpdate(){
-        if(Composing()||IncompatibleClients(Bin)){
-            if(!LegacyUpgrade)Put(Consent,VersionText);
-            return false;
+    internal enum UpdateDisposition { Installed, Deferred, Failed }
+    internal sealed record UpdateAttempt(UpdateDisposition Disposition,string Message);
+    static UpdateAttempt AttemptUpdate(Func<string?> blocker,Func<string> install,Action defer,Action stop){
+        string? reason;
+        try{reason=blocker();}
+        catch(Exception error){
+            stop();
+            return new(UpdateDisposition.Failed,"无法确认输入组件兼容状态，已保留下载包及原版本。"+error.Message);
         }
-        try{
-            Install(new Options{Smart=false}).GetAwaiter().GetResult();
-            return true;
-        }catch(Exception e){
-            File.Delete(Consent);
-            System.Windows.MessageBox.Show("更新未完成，已保留恢复数据。\n"+e.Message,"Miro 拼音");
-            return true;
+        if(reason!=null){
+            defer();
+            return new(UpdateDisposition.Deferred,reason);
         }
+        try{return new(UpdateDisposition.Installed,install());}
+        catch(Exception error){
+            // A client can appear or begin composing while preparing the
+            // staged profile. Keep the approval for a recoverable wait.
+            try{reason=blocker();}catch(Exception scan){
+                stop();
+                return new(UpdateDisposition.Failed,"更新未完成，已保留下载包及恢复数据。"+error.Message+"\n无法确认兼容状态："+scan.Message);
+            }
+            if(reason!=null){
+                defer();
+                return new(UpdateDisposition.Deferred,reason);
+            }
+            // A genuine installation failure is not permission to repeatedly
+            // launch a background installer; keep the signed cache for an
+            // explicit retry, but stop automatic attempts.
+            stop();
+            return new(UpdateDisposition.Failed,"更新未完成，已保留下载包及恢复数据。"+error.Message);
+        }
+    }
+    internal UpdateAttempt TryAcceptUpdate(){
+        var attempt=AttemptUpdate(()=>UpdateBlocker(Bin),()=>Install(new Options{Smart=false}).GetAwaiter().GetResult(),
+            ()=>{if(!LegacyUpgrade&&(!File.Exists(Consent)||File.ReadAllText(Consent)!=VersionText))Put(Consent,VersionText);},
+            ()=>File.Delete(Consent));
+        PendingUpdateMessage=attempt.Disposition==UpdateDisposition.Installed?null:attempt.Message;
+        return attempt;
     }
 
     internal async Task<string> Install(Options initial,bool? smartOverride=null){
@@ -334,6 +364,7 @@ public sealed partial class Manager {
         Detect();
         var recoveredOptions=ReadUnmanagedOptions();
         var first=!Installed&&recoveredOptions==null;
+        bool reattaching=SetupDetached;
         if(!first&&!Directory.Exists(Root))throw new IOException("独立版用户目录缺失，请先恢复原数据。");
         var source=first?LegacyData:Root;
         var optionsFile=first?Path.Combine(LegacyHome,"options.json"):State;
@@ -347,7 +378,7 @@ public sealed partial class Manager {
         if(Ready&&ParseVersion(Path.GetFileName(Bin).Split('-')[0])>ParseVersion(VersionText))
             throw new IOException("已安装的版本较新，请打开已安装的 Miro 拼音。");
 
-        var phase=new Activation(Guid.NewGuid().ToString("N"),RuntimeId,Path.GetFileName(Bin),Directory.Exists(Root),Installed,WasIndependent:!first);
+        var phase=new Activation(Guid.NewGuid().ToString("N"),RuntimeId,Path.GetFileName(Bin),Directory.Exists(Root),Installed,WasIndependent:!first,Reattaching:reattaching);
         var stage=Staging(phase.Id);
         Directory.CreateDirectory(stage);
         Progress("准备独立输入法","校验引擎、个人词库与配置",null,false);
@@ -358,6 +389,7 @@ public sealed partial class Manager {
             Progress("验证输入方案","正在检查词典、候选和上屏",null,false);
             CheckStagedInput(next);
             EnsureIdle();
+            if(IncompatibleClients(Bin))throw new IOException("准备更新期间出现了不兼容的旧输入组件，请正常关闭相关应用后重试。");
             if(!SameFiles(before,Inventory(source)))throw new IOException("准备期间词库有更新，请在输入结束后重试。");
             Directory.CreateDirectory(Home);
             Record(phase);
@@ -376,13 +408,14 @@ public sealed partial class Manager {
             using var switching=new Mutex(false,@"Local\MiroPinyin.ExclusiveDeploy",out bool exclusive);
             if(!exclusive)throw new IOException("输入法正在部署，稍后重试。");
             EnsureIdle();
+            if(IncompatibleClients(Bin))throw new IOException("切换期间出现了不兼容的旧输入组件，请正常关闭相关应用后重试。");
             Progress("切换输入组件","正在保存最近的学习记录。",null,false);
             // The original TSF checks this mutex before relaunching Weasel.
             // Persist the running state before /q, including on power loss.
             bool legacyExclusive=true;
-            using var gate=first?new Mutex(false,@"Local\WeaselDeployerExclusiveMutex",out legacyExclusive):null;
+            using var gate=first||reattaching?new Mutex(false,@"Local\WeaselDeployerExclusiveMutex",out legacyExclusive):null;
             if(!legacyExclusive)throw new IOException("小狼毫正在部署，请稍后重试。");
-            if(first&&CaptureLegacy() is {} old){
+            if((first||reattaching)&&CaptureLegacy() is {} old){
                 phase=phase with {LegacyBefore=old};
                 Record(phase);
                 PauseLegacy(old);
@@ -392,6 +425,10 @@ public sealed partial class Manager {
             if(!SameFiles(before,Inventory(source)))
                 throw new IOException("迁移期间源词库发生变化，请稍后重试。");
             SwapInput(phase);
+            // A detached native server must not restart until this journaled
+            // reattachment owns the exclusive deploy gate. Recovery reapplies
+            // the marker before rolling back an interrupted reattachment.
+            if(reattaching)ClearSetupDetached();
             StartCore(Bin);
             if(Exec(Deployer,"/enable-miro")!=0)throw new IOException("未能在 Windows 输入法列表中启用 Miro 拼音。");
             Record(phase with {Committed=true});
@@ -416,7 +453,8 @@ public sealed partial class Manager {
             if(!File.Exists(original))File.Copy(Backup(true),original);
         }catch(Exception e){message+="\n首次配置备份未完成。"+e.Message;}
         try{RetrySchedule();}catch(Exception e){message+="\n启动或更新任务待修复。"+e.Message;}
-        message+=RetryLegacy(first);
+        message+=RetryLegacy(first||reattaching);
+        try{RefreshSetupRegistration();}catch(Exception e){message+="\n安装入口版本信息待修复。"+e.Message;}
         Note(message);
         return message;
     }
